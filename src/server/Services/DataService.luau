@@ -46,6 +46,9 @@ local function keyForUserId(userId: number): string
 end
 
 function DataService:Init()
+	if store ~= nil then
+		return
+	end
 	local baseStore = ProfileStore.New(STORE_NAME, ProfileSchema.createDefault())
 	-- Use Mock store automatically in Studio offline tests if DataStore access is unavailable.
 	if RunService:IsStudio() and ProfileStore.DataStoreState == "NoAccess" then

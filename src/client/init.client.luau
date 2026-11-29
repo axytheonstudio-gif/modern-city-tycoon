@@ -1,20 +1,22 @@
 --!strict
 --[[
-	init.client.luau — Cross-platform client bootstrap for Modern City Tycoon (Phase 0).
-	Boots registered client controllers and completes the validated server handshake.
+	init.client.luau — Cross-platform client bootstrap for Modern City Tycoon (Phase 1).
+	Boots registered client controllers (including PlotController + Vide PlotHud)
+	and completes the validated server handshake.
 ]]
 
 local ClientNet = require(script.Net.ClientNet)
 local ControllerRegistry = require(script.Core.ControllerRegistry)
-local _Theme = require(script.UI.Theme)
+local PlotController = require(script.Controllers.PlotController)
 
-local PROTOCOL_VERSION = "0.1.0-phase0"
+local PROTOCOL_VERSION = "0.2.0-phase1"
 
 local registry = ControllerRegistry.create()
+registry:register(PlotController)
 registry:boot()
 
 ClientNet.onClientEvent("ProfileSnapshot", function(_snapshot: any)
-	-- Phase 1+ client state controllers subscribe to validated snapshots here.
+	-- Client profile snapshot listener hook for HUD state synchronization.
 end)
 
 ClientNet.fireServer("ClientReady")

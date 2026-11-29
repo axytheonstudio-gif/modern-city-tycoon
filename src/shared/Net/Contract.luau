@@ -78,7 +78,7 @@ function Contract.validateDefinitions(definitions: EndpointMap): EndpointMap
 	return definitions
 end
 
--- Phase 0 foundational endpoints only (handshake, status query, sanitized state sync).
+-- Phase 0 + Phase 1 foundational & plot-system endpoints.
 local ENDPOINTS: EndpointMap = Contract.validateDefinitions({
 	ClientReady = table.freeze({
 		kind = "Event" :: "Event",
@@ -103,7 +103,49 @@ local ENDPOINTS: EndpointMap = Contract.validateDefinitions({
 		allowConcurrentInvoke = false,
 	}),
 
+	GetPlotDirectory = table.freeze({
+		kind = "Function" :: "Function",
+		direction = "ClientToServer" :: "ClientToServer",
+		argValidators = table.freeze({}),
+		rateLimit = table.freeze({
+			capacity = 4,
+			refillPerSecond = 1,
+		}),
+		allowConcurrentInvoke = false,
+	}),
+
+	SetPlotAccessMode = table.freeze({
+		kind = "Function" :: "Function",
+		direction = "ClientToServer" :: "ClientToServer",
+		argValidators = table.freeze({
+			Validators.plotAccessMode(),
+		}),
+		rateLimit = table.freeze({
+			capacity = 4,
+			refillPerSecond = 1,
+		}),
+		allowConcurrentInvoke = false,
+	}),
+
+	RequestVisitPlot = table.freeze({
+		kind = "Function" :: "Function",
+		direction = "ClientToServer" :: "ClientToServer",
+		argValidators = table.freeze({
+			Validators.identifier(16), -- "plot_1".."plot_8" or "hub"
+		}),
+		rateLimit = table.freeze({
+			capacity = 3,
+			refillPerSecond = 0.75,
+		}),
+		allowConcurrentInvoke = false,
+	}),
+
 	ProfileSnapshot = table.freeze({
+		kind = "Event" :: "Event",
+		direction = "ServerToClient" :: "ServerToClient",
+	}),
+
+	PlotDirectoryUpdated = table.freeze({
 		kind = "Event" :: "Event",
 		direction = "ServerToClient" :: "ServerToClient",
 	}),

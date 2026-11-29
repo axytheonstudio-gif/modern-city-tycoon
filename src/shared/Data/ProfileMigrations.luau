@@ -20,7 +20,8 @@ export type MigrationStep = (draft: { [string]: any }) -> ()
 export type StepRegistry = { [number]: MigrationStep }
 
 -- Default production step registry keyed by `fromVersion` (migrates `fromVersion` -> `fromVersion + 1`).
--- Version 0 handles legacy/unversioned pre-schema payloads safely into Version 1.
+-- Version 0 -> 1 upgrades legacy/unversioned pre-schema payloads.
+-- Version 1 -> 2 non-destructively adds Phase 1 `plotPreferences` while preserving all existing data.
 local DEFAULT_STEPS: StepRegistry = {
 	[0] = function(draft: { [string]: any })
 		if type(draft.cash) == "number" and draft.wallet == nil then
@@ -32,6 +33,30 @@ local DEFAULT_STEPS: StepRegistry = {
 			draft.cash = nil
 		end
 		draft.schemaVersion = 1
+	end,
+
+	[1] = function(draft: { [string]: any })
+		if type(draft.plotPreferences) ~= "table" then
+			draft.plotPreferences = {
+				defaultAccessMode = "PUBLIC",
+				preferredPlotIndex = 0,
+			}
+		else
+			local mode = draft.plotPreferences.defaultAccessMode
+			if mode ~= "PUBLIC" and mode ~= "FRIENDS_ONLY" and mode ~= "PRIVATE" then
+				draft.plotPreferences.defaultAccessMode = "PUBLIC"
+			end
+			local prefIdx = draft.plotPreferences.preferredPlotIndex
+			if
+				type(prefIdx) ~= "number"
+				or prefIdx ~= math.floor(prefIdx)
+				or prefIdx < 0
+				or prefIdx > 8
+			then
+				draft.plotPreferences.preferredPlotIndex = 0
+			end
+		end
+		draft.schemaVersion = 2
 	end,
 }
 

@@ -4,7 +4,8 @@
 
 	AUTHORITY & PERSISTENCE RULES:
 	1. Currency (`wallet`), building ownership/layout (`cityLayout`), progression
-	   (`progression`), and vehicle ownership (`garage`) are 100% server-authoritative.
+	   (`progression`), vehicle ownership (`garage`), and plot preferences
+	   (`plotPreferences`) are 100% server-authoritative.
 	2. All values must be pure JSON-serializable Luau primitives/tables (no Instances,
 	   no Vector3/CFrame/Color3 userdata, no mixed numeric+string tables, no NaN/Inf).
 	3. `createDefault()` always returns a deep copy via TableUtil.Copy(..., true) so
@@ -12,6 +13,7 @@
 ]]
 
 local Packages = script.Parent.Parent.Parent.Packages
+local PlotTypes = require(script.Parent.Parent.Plots.PlotTypes)
 local TableUtil = require(Packages.TableUtil)
 local Validators = require(script.Parent.Parent.Net.Validators)
 local t = Validators.t
@@ -52,6 +54,11 @@ export type GarageData = {
 	ownedVehicles: { [string]: OwnedVehicleRecord },
 }
 
+export type PlotPreferencesData = {
+	defaultAccessMode: PlotTypes.PlotAccessMode,
+	preferredPlotIndex: number, -- 0 = any available plot, 1..8 = preferred plot slot
+}
+
 export type PlayerSettingsData = {
 	musicMuted: boolean,
 	sfxMuted: boolean,
@@ -65,6 +72,7 @@ export type PlayerProfileData = {
 	progression: ProgressionData,
 	cityLayout: CityLayoutData,
 	garage: GarageData,
+	plotPreferences: PlotPreferencesData,
 	settings: PlayerSettingsData,
 	processedReceipts: { string },
 }
@@ -75,10 +83,11 @@ export type ClientProfileSnapshot = {
 	progression: ProgressionData,
 	cityLayout: CityLayoutData,
 	garage: GarageData,
+	plotPreferences: PlotPreferencesData,
 	settings: PlayerSettingsData,
 }
 
-local CURRENT_SCHEMA_VERSION = 1
+local CURRENT_SCHEMA_VERSION = 2
 local MAX_PROCESSED_RECEIPTS = 200
 
 local DEFAULT_TEMPLATE: PlayerProfileData = {
@@ -100,6 +109,10 @@ local DEFAULT_TEMPLATE: PlayerProfileData = {
 	garage = {
 		ownedVehicles = {},
 	},
+	plotPreferences = {
+		defaultAccessMode = "PUBLIC",
+		preferredPlotIndex = 0,
+	},
 	settings = {
 		musicMuted = false,
 		sfxMuted = false,
@@ -111,6 +124,8 @@ local DEFAULT_TEMPLATE: PlayerProfileData = {
 
 local nonNegativeSafeInt = Validators.safeInteger(0, nil)
 local positiveSafeInt = Validators.safeInteger(1, nil)
+local plotIndexValidator = Validators.safeInteger(0, PlotTypes.MAX_PLOTS)
+local accessModeValidator = Validators.plotAccessMode()
 local cellValidator = Validators.cellCoord(1000)
 local quarterTurnValidator = Validators.quarterTurn()
 local idValidator = Validators.identifier(64)
@@ -191,7 +206,6 @@ local function deepReconcileTable(target: { [any]: any }, template: { [any]: any
 				target[key] = defaultVal
 			end
 		elseif type(existing) == "table" and type(defaultVal) == "table" then
-			-- Only descend into dictionary-shaped template subtrees (empty arrays stay intact)
 			if next(defaultVal) ~= nil then
 				deepReconcileTable(existing, defaultVal)
 			end
@@ -296,6 +310,18 @@ function ProfileSchema.validate(candidate: any): (boolean, string?)
 		end
 	end
 
+	-- PlotPreferences (Phase 1+)
+	local plotPrefs = candidate.plotPreferences
+	if not t.table(plotPrefs) then
+		return false, "missing plotPreferences table"
+	end
+	if not accessModeValidator(plotPrefs.defaultAccessMode) then
+		return false, "plotPreferences.defaultAccessMode invalid"
+	end
+	if not plotIndexValidator(plotPrefs.preferredPlotIndex) then
+		return false, "plotPreferences.preferredPlotIndex must be 0..8"
+	end
+
 	-- Settings
 	local settings = candidate.settings
 	if not t.table(settings) then
@@ -337,6 +363,7 @@ function ProfileSchema.toClientSnapshot(data: PlayerProfileData): ClientProfileS
 		progression = TableUtil.Copy(data.progression, true),
 		cityLayout = TableUtil.Copy(data.cityLayout, true),
 		garage = TableUtil.Copy(data.garage, true),
+		plotPreferences = TableUtil.Copy(data.plotPreferences, true),
 		settings = TableUtil.Copy(data.settings, true),
 	}
 end

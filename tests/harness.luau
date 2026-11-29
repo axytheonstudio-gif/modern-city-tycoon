@@ -13,6 +13,13 @@ export type CompileFn = (source: string, chunkName: string, env: { [string]: any
 local CLASS_HIERARCHY: { [string]: { [string]: boolean } } = {
 	Part = { Part = true, BasePart = true, PVInstance = true, Instance = true },
 	MeshPart = { MeshPart = true, BasePart = true, PVInstance = true, Instance = true },
+	SpawnLocation = {
+		SpawnLocation = true,
+		Part = true,
+		BasePart = true,
+		PVInstance = true,
+		Instance = true,
+	},
 	VehicleSeat = {
 		VehicleSeat = true,
 		Seat = true,
@@ -28,7 +35,56 @@ local CLASS_HIERARCHY: { [string]: { [string]: boolean } } = {
 	RemoteFunction = { RemoteFunction = true, Instance = true },
 	Player = { Player = true, Instance = true },
 	ModuleScript = { ModuleScript = true, LuaSourceContainer = true, Instance = true },
+	ScreenGui = { ScreenGui = true, LayerCollector = true, GuiBase2d = true, Instance = true },
+	SurfaceGui = { SurfaceGui = true, LayerCollector = true, GuiBase2d = true, Instance = true },
+	Frame = { Frame = true, GuiObject = true, GuiBase2d = true, Instance = true },
+	ScrollingFrame = { ScrollingFrame = true, GuiObject = true, GuiBase2d = true, Instance = true },
+	TextLabel = {
+		TextLabel = true,
+		GuiLabel = true,
+		GuiObject = true,
+		GuiBase2d = true,
+		Instance = true,
+	},
+	TextButton = {
+		TextButton = true,
+		GuiButton = true,
+		GuiObject = true,
+		GuiBase2d = true,
+		Instance = true,
+	},
+	UICorner = { UICorner = true, UIComponent = true, UIBase = true, Instance = true },
+	UIPadding = { UIPadding = true, UIComponent = true, UIBase = true, Instance = true },
+	UIListLayout = {
+		UIListLayout = true,
+		UIGridStyleLayout = true,
+		UILayout = true,
+		UIComponent = true,
+		Instance = true,
+	},
+	UIStroke = { UIStroke = true, UIComponent = true, UIBase = true, Instance = true },
+	UISizeConstraint = {
+		UISizeConstraint = true,
+		UIConstraint = true,
+		UIComponent = true,
+		Instance = true,
+	},
+	PointLight = { PointLight = true, Light = true, Instance = true },
 }
+
+local function makeVector2(x: number?, y: number?)
+	return table.freeze({
+		X = x or 0,
+		Y = y or 0,
+		__robloxType = "Vector2",
+	})
+end
+
+local Vector2Global = table.freeze({
+	new = makeVector2,
+	zero = makeVector2(0, 0),
+	one = makeVector2(1, 1),
+})
 
 local function makeVector3(x: number?, y: number?, z: number?)
 	return table.freeze({
@@ -45,20 +101,118 @@ local Vector3Global = table.freeze({
 	one = makeVector3(1, 1, 1),
 })
 
-local function makeCFrame(x: number?, y: number?, z: number?)
-	local pos = makeVector3(x or 0, y or 0, z or 0)
-	return table.freeze({
+local cframeMeta = {}
+local function makeCFrame(xOrVec: any?, y: number?, z: number?)
+	local px = 0
+	local py = 0
+	local pz = 0
+	if type(xOrVec) == "table" and rawget(xOrVec, "__robloxType") == "Vector3" then
+		px = xOrVec.X
+		py = xOrVec.Y
+		pz = xOrVec.Z
+	else
+		px = (xOrVec :: number?) or 0
+		py = y or 0
+		pz = z or 0
+	end
+	local pos = makeVector3(px, py, pz)
+	return setmetatable({
 		X = pos.X,
 		Y = pos.Y,
 		Z = pos.Z,
 		Position = pos,
 		__robloxType = "CFrame",
-	})
+	}, cframeMeta)
+end
+
+cframeMeta.__mul = function(lhs: any, rhs: any)
+	if type(rhs) == "table" and rawget(rhs, "__robloxType") == "CFrame" then
+		return makeCFrame(lhs.X + rhs.X, lhs.Y + rhs.Y, lhs.Z + rhs.Z)
+	end
+	return lhs
 end
 
 local CFrameGlobal = table.freeze({
 	new = makeCFrame,
+	lookAt = function(atPos: any, _lookAtPos: any)
+		return makeCFrame(atPos.X, atPos.Y, atPos.Z)
+	end,
 	identity = makeCFrame(0, 0, 0),
+})
+
+local Color3Global = table.freeze({
+	fromRGB = function(r: number, g: number, b: number)
+		return table.freeze({
+			R = r / 255,
+			G = g / 255,
+			B = b / 255,
+			__robloxType = "Color3",
+		})
+	end,
+	new = function(r: number, g: number, b: number)
+		return table.freeze({
+			R = r,
+			G = g,
+			B = b,
+			__robloxType = "Color3",
+		})
+	end,
+})
+
+local function makeUDim(scale: number?, offset: number?)
+	return table.freeze({
+		Scale = scale or 0,
+		Offset = offset or 0,
+		__robloxType = "UDim",
+	})
+end
+
+local UDimGlobal = table.freeze({
+	new = makeUDim,
+})
+
+local function makeUDim2(xs: number?, xo: number?, ys: number?, yo: number?)
+	return table.freeze({
+		X = makeUDim(xs, xo),
+		Y = makeUDim(ys, yo),
+		__robloxType = "UDim2",
+	})
+end
+
+local UDim2Global = table.freeze({
+	new = makeUDim2,
+	fromScale = function(xs: number, ys: number)
+		return makeUDim2(xs, 0, ys, 0)
+	end,
+	fromOffset = function(xo: number, yo: number)
+		return makeUDim2(0, xo, 0, yo)
+	end,
+})
+
+local enumCache: { [string]: any } = {}
+local EnumGlobal = setmetatable({}, {
+	__index = function(_self, enumName: string)
+		local enumObj = enumCache[enumName]
+		if enumObj == nil then
+			local items: { [string]: any } = {}
+			enumObj = setmetatable({}, {
+				__index = function(_eSelf, itemName: string)
+					local item = items[itemName]
+					if item == nil then
+						item = table.freeze({
+							Name = itemName,
+							EnumType = enumObj,
+							__robloxType = "EnumItem",
+						})
+						items[itemName] = item
+					end
+					return item
+				end,
+			})
+			enumCache[enumName] = enumObj
+		end
+		return enumObj
+	end,
 })
 
 local function makeRng()
@@ -78,7 +232,9 @@ end
 
 local function makeSignalStub()
 	local entries: { { fn: (...any) -> (), connected: boolean, once: boolean } } = {}
-	local sig = {}
+	local sig = {
+		__robloxType = "RBXScriptSignal",
+	}
 
 	function sig:Connect(fn: (...any) -> ())
 		local record = { fn = fn, connected = true, once = false }
@@ -331,6 +487,9 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 			function props.SimulateClientFire(selfRemote: any, player: any, ...: any)
 				selfRemote.OnServerEvent:Fire(player, ...)
 			end
+		elseif className == "TextButton" then
+			props.Activated = makeSignalStub()
+			props.MouseButton1Click = makeSignalStub()
 		elseif className == "RemoteFunction" then
 			props.OnServerInvoke = nil
 			function props.SimulateClientInvoke(selfRemoteFn: any, player: any, ...: any): any
@@ -798,12 +957,38 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 		cancel = function(_thread: thread) end,
 	}
 
-	local function customRequire(moduleNode: any): any
+	local customRequire: (target: any, callerNode: any?) -> any
+
+	local function resolveRelativeStringRequire(relPath: string, callerNode: any): any
+		assert(callerNode ~= nil, "Relative string require missing caller script context")
+		local callerSrc = tostring(rawget(callerNode, "__sourcePath") or "")
+		local isInit = string.match(callerSrc, "/init%.luau?$") ~= nil
+			or string.match(callerSrc, "^init%.luau?$") ~= nil
+		local curr = if isInit then callerNode else callerNode.Parent
+		for seg in string.gmatch(relPath, "[^/]+") do
+			if seg == "." then
+				continue
+			elseif seg == ".." then
+				assert(curr ~= nil, "Relative require climbed past root: " .. relPath)
+				curr = curr.Parent
+			else
+				assert(curr ~= nil, "Relative require missing parent for segment: " .. seg)
+				curr = curr:FindFirstChild(seg)
+			end
+		end
+		return curr
+	end
+
+	customRequire = function(target: any, callerNode: any?): any
+		local moduleNode = target
+		if type(target) == "string" then
+			moduleNode = resolveRelativeStringRequire(target, callerNode)
+		end
 		assert(
 			type(moduleNode) == "table" and rawget(moduleNode, "__sourcePath") ~= nil,
 			string.format(
 				"Attempted to require non-ModuleScript '%s'",
-				tostring(moduleNode and moduleNode.Name)
+				tostring(moduleNode and moduleNode.Name or target)
 			)
 		)
 		if loadedModules[moduleNode] ~= nil then
@@ -816,17 +1001,30 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 		local src = files[srcPath]
 		assert(src ~= nil, "Missing source for " .. tostring(srcPath))
 
+		local function moduleScopedRequire(reqTarget: any): any
+			return customRequire(reqTarget, moduleNode)
+		end
+
 		local env = setmetatable({
 			game = gameRoot,
 			workspace = workspaceNode,
 			script = moduleNode,
-			require = customRequire,
+			require = moduleScopedRequire,
 			task = taskGlobal,
 			Instance = InstanceGlobal,
+			Vector2 = Vector2Global,
 			Vector3 = Vector3Global,
 			CFrame = CFrameGlobal,
+			Color3 = Color3Global,
+			UDim = UDimGlobal,
+			UDim2 = UDim2Global,
+			Enum = EnumGlobal,
 			typeof = customTypeof,
 			os = osProxy,
+			debug = setmetatable({
+				profilebegin = function(_label: string?) end,
+				profileend = function() end,
+			}, { __index = debug }),
 			Random = { new = makeRng },
 			warn = function(...: any) end,
 		}, { __index = _G })
@@ -836,6 +1034,14 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 		loadingModules[moduleNode] = nil
 		loadedModules[moduleNode] = result
 		return result
+	end
+
+	local friendPairs: { [string]: boolean } = {}
+	local function makeFriendKey(a: number, b: number): string
+		if a < b then
+			return string.format("%d:%d", a, b)
+		end
+		return string.format("%d:%d", b, a)
 	end
 
 	local function createMockPlayer(userId: number, name: string)
@@ -851,6 +1057,12 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 			pp.__kickReason = reason or ""
 			selfPlr.Parent = nil
 		end
+		function pProps.IsFriendsWith(selfPlr: any, otherUserId: number): boolean
+			if selfPlr.UserId == otherUserId then
+				return true
+			end
+			return friendPairs[makeFriendKey(selfPlr.UserId, otherUserId)] == true
+		end
 		return player
 	end
 
@@ -858,8 +1070,13 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 		game = gameRoot,
 		workspace = workspaceNode,
 		Instance = InstanceGlobal,
+		Vector2 = Vector2Global,
 		Vector3 = Vector3Global,
 		CFrame = CFrameGlobal,
+		Color3 = Color3Global,
+		UDim = UDimGlobal,
+		UDim2 = UDim2Global,
+		Enum = EnumGlobal,
 		ReplicatedStorage = services.ReplicatedStorage,
 		ServerScriptService = services.ServerScriptService,
 		StarterPlayer = services.StarterPlayer,
@@ -871,6 +1088,9 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 		dataStores = dataStores,
 		requireModule = customRequire,
 		createMockPlayer = createMockPlayer,
+		setFriends = function(userIdA: number, userIdB: number, areFriends: boolean)
+			friendPairs[makeFriendKey(userIdA, userIdB)] = if areFriends then true else nil
+		end,
 		getClock = function(): number
 			return virtualClock
 		end,

@@ -70,31 +70,74 @@ return function(dm, describe, expect)
 				}
 				local migrated = ProfileMigrations.migrateAndValidate(legacyRaw)
 				expect.truthy(migrated.ok)
-				expect.equal(migrated.value.schemaVersion, 1)
+				expect.equal(migrated.value.schemaVersion, ProfileSchema.CURRENT_SCHEMA_VERSION)
 				expect.equal(migrated.value.wallet.cash, 1250)
 				expect.equal(migrated.value.wallet.lifetimeCashEarned, 1250)
+				expect.equal(migrated.value.plotPreferences.defaultAccessMode, "PUBLIC")
+				expect.equal(migrated.value.plotPreferences.preferredPlotIndex, 0)
 				expect.equal(legacyRaw.schemaVersion, nil)
 				expect.equal(legacyRaw.cash, 1250)
+
+				-- Verify Phase 0 v1 -> Phase 1 v2 migration preserves 100% of existing player data
+				local existingV1 = {
+					schemaVersion = 1,
+					wallet = { cash = 24500, lifetimeCashEarned = 40000 },
+					progression = {
+						level = 4,
+						xp = 950,
+						unlockedBlueprints = { cafe_t1 = true, clinic_t1 = true },
+						completedMilestones = { first_shop = 1700000100 },
+					},
+					cityLayout = {
+						nextUid = 3,
+						pieces = {
+							{ uid = 1, id = "cafe_t1", x = 2, z = 4, r = 1, tier = 1 },
+							{ uid = 2, id = "clinic_t1", x = 8, z = 4, r = 0, tier = 2 },
+						},
+					},
+					garage = {
+						ownedVehicles = {
+							sedan_std = { vehicleId = "sedan_std", acquiredAt = 1700000200 },
+						},
+					},
+					settings = {
+						musicMuted = true,
+						sfxMuted = false,
+						reducedMotion = true,
+						mobileSteeringMode = "Tilt",
+					},
+					processedReceipts = { "rcpt_legacy_99" },
+				}
+				local v1ToV2 = ProfileMigrations.migrateAndValidate(existingV1)
+				expect.truthy(v1ToV2.ok)
+				expect.equal(v1ToV2.value.schemaVersion, 2)
+				expect.equal(v1ToV2.value.wallet.cash, 24500)
+				expect.equal(v1ToV2.value.progression.level, 4)
+				expect.equal(#v1ToV2.value.cityLayout.pieces, 2)
+				expect.equal(v1ToV2.value.garage.ownedVehicles.sedan_std.vehicleId, "sedan_std")
+				expect.equal(v1ToV2.value.processedReceipts[1], "rcpt_legacy_99")
+				expect.equal(v1ToV2.value.plotPreferences.defaultAccessMode, "PUBLIC")
+				expect.equal(v1ToV2.value.plotPreferences.preferredPlotIndex, 0)
 
 				local futureProfile = ProfileSchema.createDefault()
 				futureProfile.schemaVersion = 99
 				local futureRes = ProfileMigrations.migrateAndValidate(futureProfile)
 				expect.falsy(futureRes.ok)
 
-				local v1Input = ProfileSchema.createDefault()
-				v1Input.wallet.cash = 777
+				local v2Input = ProfileSchema.createDefault()
+				v2Input.wallet.cash = 777
 				local failingSteps = {
-					[1] = function(draft)
+					[2] = function(draft)
 						draft.wallet.cash = 999999
 						error("simulated migration crash")
 					end,
 				}
-				local crashRes = ProfileMigrations.migrateAndValidate(v1Input, failingSteps, 2)
+				local crashRes = ProfileMigrations.migrateAndValidate(v2Input, failingSteps, 3)
 				expect.falsy(crashRes.ok)
-				expect.equal(v1Input.wallet.cash, 777)
+				expect.equal(v2Input.wallet.cash, 777)
 
-				v1Input.processedReceipts = { "rcpt_001" }
-				local snap = ProfileSchema.toClientSnapshot(v1Input)
+				v2Input.processedReceipts = { "rcpt_001" }
+				local snap = ProfileSchema.toClientSnapshot(v2Input)
 				expect.equal((snap :: any).processedReceipts, nil)
 				expect.equal(snap.wallet.cash, 777)
 			end
@@ -216,7 +259,10 @@ return function(dm, describe, expect)
 				DataService:OnPlayerAdded(legacyPlayer)
 				expect.truthy(DataService.isLoaded(legacyPlayer))
 				expect.equal(DataService.getSnapshot(legacyPlayer).wallet.cash, 4250)
-				expect.equal(DataService.getSnapshot(legacyPlayer).schemaVersion, 1)
+				expect.equal(
+					DataService.getSnapshot(legacyPlayer).schemaVersion,
+					ProfileSchema.CURRENT_SCHEMA_VERSION
+				)
 
 				-- Seed future schemaVersion = 99 profile record
 				local futureData = ProfileSchema.createDefault()

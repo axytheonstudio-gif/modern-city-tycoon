@@ -1,32 +1,53 @@
 --!strict
 --[[
-	init.server.luau — Authoritative server bootstrap for Modern City Tycoon (Phase 0).
-	Initializes networking contracts, collision-group safety defaults, and core services.
+	init.server.luau — Authoritative server bootstrap for Modern City Tycoon (Phase 1).
+	Initializes networking contracts, collision-group safety defaults, DataService,
+	and PlotService (Downtown Hub + 8-player plot system).
 ]]
 
 local Players = game:GetService("Players")
 
 local DataService = require(script.Services.DataService)
+local PlotService = require(script.Services.PlotService)
 local ServerNet = require(script.Net.ServerNet)
 local ServiceRegistry = require(script.Core.ServiceRegistry)
 local VehiclePhysicsGuard = require(script.Security.VehiclePhysicsGuard)
 
-local PROTOCOL_VERSION = "0.1.0-phase0"
+local PROTOCOL_VERSION = "0.2.0-phase1"
 
 -- 1. Provision validated RemoteEvents & RemoteFunctions before services start.
 ServerNet.init()
 VehiclePhysicsGuard.initCollisionGroups()
 
--- 2. Register core Phase 0 services with explicit types.
+-- 2. Configure PlotService outbound network hooks prior to boot.
+PlotService.configureHooks(function(plotsSnapshot)
+	for _, recipient in Players:GetPlayers() do
+		ServerNet.fireClient("PlotDirectoryUpdated", recipient, {
+			plots = plotsSnapshot,
+			assignedPlotId = PlotService.getLiveManager():getAssignedPlotId(recipient.UserId),
+		})
+	end
+end, function(player: Player, category: string, message: string)
+	ServerNet.fireClient("ServerNotification", player, {
+		category = category,
+		message = message,
+		timestamp = os.time(),
+	})
+end)
+
+-- 3. Register services (`DataService` Priority 100 -> `PlotService` Priority 80).
 local registry = ServiceRegistry.create()
 registry:register(DataService)
+registry:register(PlotService)
 
--- 3. Bind Phase 0 handshake & status endpoints.
+-- 4. Bind validated endpoints.
 ServerNet.onEvent("ClientReady", function(player: Player)
 	local snapshot = DataService.getSnapshot(player)
 	if snapshot ~= nil then
 		ServerNet.fireClient("ProfileSnapshot", player, snapshot)
 	end
+	local plotDirectory = PlotService.getLiveManager():getDirectoryForPlayer(player)
+	ServerNet.fireClient("PlotDirectoryUpdated", player, plotDirectory)
 end)
 
 ServerNet.onFunction("GetServerStatus", function(_player: Player, clientProtocol: string)
@@ -37,14 +58,26 @@ ServerNet.onFunction("GetServerStatus", function(_player: Player, clientProtocol
 	}
 end)
 
+ServerNet.onFunction("GetPlotDirectory", function(player: Player)
+	return PlotService.getLiveManager():getDirectoryForPlayer(player)
+end)
+
+ServerNet.onFunction("SetPlotAccessMode", function(player: Player, mode: any)
+	return PlotService.getLiveManager():setAccessMode(player, mode)
+end)
+
+ServerNet.onFunction("RequestVisitPlot", function(player: Player, destinationId: string)
+	return PlotService.getLiveManager():requestVisit(player, destinationId)
+end)
+
 DataService.ProfileLoaded:Connect(function(player: Player, snapshot: any)
 	ServerNet.fireClient("ProfileSnapshot", player, snapshot)
 end)
 
--- 4. Boot services deterministically (:Init -> :Start).
+-- 5. Boot services deterministically (:Init -> :Start).
 registry:boot()
 
--- 5. Connect player lifecycle (catching any players already present in Studio).
+-- 6. Connect player lifecycle (catching any players already present in Studio).
 local function handlePlayerAdded(player: Player)
 	player.CharacterAdded:Connect(function(character: Model)
 		VehiclePhysicsGuard.assignCharacterCollisionGroup(character)

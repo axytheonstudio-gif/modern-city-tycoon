@@ -117,6 +117,15 @@ function Validators.cellCoord(limit: number?): ValidatorFn
 	return Validators.safeInteger(-bound, bound)
 end
 
+function Validators.plotAccessMode(): ValidatorFn
+	return function(value: any): (boolean, string?)
+		if value == "PUBLIC" or value == "FRIENDS_ONLY" or value == "PRIVATE" then
+			return true, nil
+		end
+		return false, "expected plot access mode (PUBLIC, FRIENDS_ONLY, or PRIVATE)"
+	end
+end
+
 function Validators.validateArgs(
 	validators: { ValidatorFn },
 	argCount: number,
