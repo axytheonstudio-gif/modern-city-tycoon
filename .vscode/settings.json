@@ -1,0 +1,19 @@
+{
+  "luau-lsp.sourcemap.enabled": true,
+  "luau-lsp.sourcemap.autogenerate": true,
+  "luau-lsp.sourcemap.rojoProjectFile": "default.project.json",
+  "luau-lsp.types.roblox": true,
+  "luau-lsp.diagnostics.strictDatamodelTypes": true,
+  "editor.formatOnSave": true,
+  "[luau]": {
+    "editor.defaultFormatter": "JohnnyMorganz.stylua",
+    "editor.tabSize": 4,
+    "editor.insertSpaces": false
+  },
+  "selene.lintOnSave": true,
+  "search.exclude": {
+    "**/Packages": true,
+    "**/vendor/a-chassis": true,
+    "sourcemap.json": true
+  }
+}

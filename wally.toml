@@ -1,0 +1,21 @@
+[package]
+name = "axytheon/modern-city-tycoon"
+description = "Modern City Tycoon — Official AXYTHEON Roblox Experience"
+version = "0.1.0"
+license = "UNLICENSED"
+authors = ["AXYTHEON"]
+realm = "shared"
+registry = "https://github.com/UpliftGames/wally-index"
+private = true
+
+[place]
+shared-packages = "game.ReplicatedStorage.Packages"
+
+[dependencies]
+# Approved Phase 0 dependencies ONLY.
+# NOTE: Do NOT add Fusion alongside Vide or introduce unapproved packages without architectural approval.
+Trove = "sleitnick/trove@1.8.0"
+Signal = "sleitnick/signal@2.0.3"
+TableUtil = "sleitnick/table-util@1.2.1"
+t = "osyrisrblx/t@3.1.1"
+Vide = "centau/vide@0.4.1"

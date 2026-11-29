@@ -1,0 +1,344 @@
+--!strict
+--[[
+	ProfileSchema.luau — Versioned, JSON-safe player data schema & runtime validator.
+
+	AUTHORITY & PERSISTENCE RULES:
+	1. Currency (`wallet`), building ownership/layout (`cityLayout`), progression
+	   (`progression`), and vehicle ownership (`garage`) are 100% server-authoritative.
+	2. All values must be pure JSON-serializable Luau primitives/tables (no Instances,
+	   no Vector3/CFrame/Color3 userdata, no mixed numeric+string tables, no NaN/Inf).
+	3. `createDefault()` always returns a deep copy via TableUtil.Copy(..., true) so
+	   nested tables are never shared by reference across player sessions.
+]]
+
+local Packages = script.Parent.Parent.Parent.Packages
+local TableUtil = require(Packages.TableUtil)
+local Validators = require(script.Parent.Parent.Net.Validators)
+local t = Validators.t
+
+export type PlacedBuildingRecord = {
+	uid: number,
+	id: string,
+	x: number,
+	z: number,
+	r: number,
+	tier: number,
+}
+
+export type OwnedVehicleRecord = {
+	vehicleId: string,
+	acquiredAt: number,
+	cosmeticWrapId: string?,
+}
+
+export type WalletData = {
+	cash: number,
+	lifetimeCashEarned: number,
+}
+
+export type ProgressionData = {
+	level: number,
+	xp: number,
+	unlockedBlueprints: { [string]: boolean },
+	completedMilestones: { [string]: number },
+}
+
+export type CityLayoutData = {
+	nextUid: number,
+	pieces: { PlacedBuildingRecord },
+}
+
+export type GarageData = {
+	ownedVehicles: { [string]: OwnedVehicleRecord },
+}
+
+export type PlayerSettingsData = {
+	musicMuted: boolean,
+	sfxMuted: boolean,
+	reducedMotion: boolean,
+	mobileSteeringMode: "Tap" | "Tilt",
+}
+
+export type PlayerProfileData = {
+	schemaVersion: number,
+	wallet: WalletData,
+	progression: ProgressionData,
+	cityLayout: CityLayoutData,
+	garage: GarageData,
+	settings: PlayerSettingsData,
+	processedReceipts: { string },
+}
+
+export type ClientProfileSnapshot = {
+	schemaVersion: number,
+	wallet: WalletData,
+	progression: ProgressionData,
+	cityLayout: CityLayoutData,
+	garage: GarageData,
+	settings: PlayerSettingsData,
+}
+
+local CURRENT_SCHEMA_VERSION = 1
+local MAX_PROCESSED_RECEIPTS = 200
+
+local DEFAULT_TEMPLATE: PlayerProfileData = {
+	schemaVersion = CURRENT_SCHEMA_VERSION,
+	wallet = {
+		cash = 0,
+		lifetimeCashEarned = 0,
+	},
+	progression = {
+		level = 1,
+		xp = 0,
+		unlockedBlueprints = {},
+		completedMilestones = {},
+	},
+	cityLayout = {
+		nextUid = 1,
+		pieces = {},
+	},
+	garage = {
+		ownedVehicles = {},
+	},
+	settings = {
+		musicMuted = false,
+		sfxMuted = false,
+		reducedMotion = false,
+		mobileSteeringMode = "Tap",
+	},
+	processedReceipts = {},
+}
+
+local nonNegativeSafeInt = Validators.safeInteger(0, nil)
+local positiveSafeInt = Validators.safeInteger(1, nil)
+local cellValidator = Validators.cellCoord(1000)
+local quarterTurnValidator = Validators.quarterTurn()
+local idValidator = Validators.identifier(64)
+
+local function isContiguousArray(tbl: { [any]: any }): boolean
+	local count = 0
+	for key in tbl do
+		if type(key) ~= "number" or key ~= math.floor(key) or key < 1 then
+			return false
+		end
+		count += 1
+	end
+	for index = 1, count do
+		if tbl[index] == nil then
+			return false
+		end
+	end
+	return true
+end
+
+local function validatePlacedPiece(value: any): (boolean, string?)
+	if not t.table(value) then
+		return false, "piece must be a table"
+	end
+	if not positiveSafeInt(value.uid) then
+		return false, "piece.uid invalid"
+	end
+	if not idValidator(value.id) then
+		return false, "piece.id invalid"
+	end
+	if not cellValidator(value.x) or not cellValidator(value.z) then
+		return false, "piece coordinates invalid"
+	end
+	if not quarterTurnValidator(value.r) then
+		return false, "piece.r must be 0..3"
+	end
+	if not Validators.safeInteger(1, 50)(value.tier) then
+		return false, "piece.tier invalid"
+	end
+	return true, nil
+end
+
+local function validateOwnedVehicle(keyId: string, value: any): (boolean, string?)
+	if not idValidator(keyId) then
+		return false, "vehicle key invalid"
+	end
+	if not t.table(value) then
+		return false, "vehicle record must be a table"
+	end
+	if value.vehicleId ~= keyId then
+		return false, "vehicleId mismatch with dictionary key"
+	end
+	if not nonNegativeSafeInt(value.acquiredAt) then
+		return false, "vehicle.acquiredAt invalid"
+	end
+	if value.cosmeticWrapId ~= nil and not idValidator(value.cosmeticWrapId) then
+		return false, "vehicle.cosmeticWrapId invalid"
+	end
+	return true, nil
+end
+
+local ProfileSchema = {}
+
+ProfileSchema.CURRENT_SCHEMA_VERSION = CURRENT_SCHEMA_VERSION
+ProfileSchema.MAX_PROCESSED_RECEIPTS = MAX_PROCESSED_RECEIPTS
+
+function ProfileSchema.createDefault(): PlayerProfileData
+	return TableUtil.Copy(DEFAULT_TEMPLATE, true)
+end
+
+local function deepReconcileTable(target: { [any]: any }, template: { [any]: any })
+	for key, defaultVal in template do
+		local existing = target[key]
+		if existing == nil then
+			if type(defaultVal) == "table" then
+				target[key] = TableUtil.Copy(defaultVal, true)
+			else
+				target[key] = defaultVal
+			end
+		elseif type(existing) == "table" and type(defaultVal) == "table" then
+			-- Only descend into dictionary-shaped template subtrees (empty arrays stay intact)
+			if next(defaultVal) ~= nil then
+				deepReconcileTable(existing, defaultVal)
+			end
+		end
+	end
+end
+
+function ProfileSchema.reconcile(candidate: { [string]: any }): PlayerProfileData
+	local cloned = TableUtil.Copy(candidate, true)
+	deepReconcileTable(cloned, DEFAULT_TEMPLATE :: any)
+	return (cloned :: any) :: PlayerProfileData
+end
+
+function ProfileSchema.validate(candidate: any): (boolean, string?)
+	if not t.table(candidate) then
+		return false, "profile root must be a table"
+	end
+
+	local okVer = Validators.safeInteger(1, CURRENT_SCHEMA_VERSION)(candidate.schemaVersion)
+	if not okVer then
+		return false, "invalid schemaVersion"
+	end
+
+	-- Wallet
+	local wallet = candidate.wallet
+	if not t.table(wallet) then
+		return false, "missing wallet table"
+	end
+	if not nonNegativeSafeInt(wallet.cash) then
+		return false, "wallet.cash must be a non-negative integer"
+	end
+	if not nonNegativeSafeInt(wallet.lifetimeCashEarned) then
+		return false, "wallet.lifetimeCashEarned must be a non-negative integer"
+	end
+
+	-- Progression
+	local prog = candidate.progression
+	if not t.table(prog) then
+		return false, "missing progression table"
+	end
+	if not positiveSafeInt(prog.level) then
+		return false, "progression.level must be >= 1"
+	end
+	if not nonNegativeSafeInt(prog.xp) then
+		return false, "progression.xp must be >= 0"
+	end
+	if not t.table(prog.unlockedBlueprints) then
+		return false, "progression.unlockedBlueprints must be a table"
+	end
+	for bpId, unlocked in prog.unlockedBlueprints do
+		if not idValidator(bpId) or type(unlocked) ~= "boolean" then
+			return false, "invalid unlockedBlueprints entry"
+		end
+	end
+	if not t.table(prog.completedMilestones) then
+		return false, "progression.completedMilestones must be a table"
+	end
+	for msId, timestamp in prog.completedMilestones do
+		if not idValidator(msId) or not nonNegativeSafeInt(timestamp) then
+			return false, "invalid completedMilestones entry"
+		end
+	end
+
+	-- CityLayout
+	local layout = candidate.cityLayout
+	if not t.table(layout) then
+		return false, "missing cityLayout table"
+	end
+	if not positiveSafeInt(layout.nextUid) then
+		return false, "cityLayout.nextUid must be >= 1"
+	end
+	if not t.table(layout.pieces) or not isContiguousArray(layout.pieces) then
+		return false, "cityLayout.pieces must be a contiguous array"
+	end
+	local seenUids: { [number]: boolean } = {}
+	for _, piece in layout.pieces do
+		local okPiece, pieceErr = validatePlacedPiece(piece)
+		if not okPiece then
+			return false, pieceErr
+		end
+		if seenUids[piece.uid] then
+			return false, "duplicate piece uid in cityLayout"
+		end
+		if piece.uid >= layout.nextUid then
+			return false, "cityLayout.nextUid must exceed every placed piece uid"
+		end
+		seenUids[piece.uid] = true
+	end
+
+	-- Garage
+	local garage = candidate.garage
+	if not t.table(garage) or not t.table(garage.ownedVehicles) then
+		return false, "missing garage.ownedVehicles table"
+	end
+	for vehKey, vehRecord in garage.ownedVehicles do
+		if type(vehKey) ~= "string" then
+			return false, "garage.ownedVehicles key must be string"
+		end
+		local okVeh, vehErr = validateOwnedVehicle(vehKey, vehRecord)
+		if not okVeh then
+			return false, vehErr
+		end
+	end
+
+	-- Settings
+	local settings = candidate.settings
+	if not t.table(settings) then
+		return false, "missing settings table"
+	end
+	if
+		type(settings.musicMuted) ~= "boolean"
+		or type(settings.sfxMuted) ~= "boolean"
+		or type(settings.reducedMotion) ~= "boolean"
+	then
+		return false, "settings boolean flags invalid"
+	end
+	if settings.mobileSteeringMode ~= "Tap" and settings.mobileSteeringMode ~= "Tilt" then
+		return false, "settings.mobileSteeringMode must be 'Tap' or 'Tilt'"
+	end
+
+	-- ProcessedReceipts
+	local receipts = candidate.processedReceipts
+	if not t.table(receipts) or not isContiguousArray(receipts) then
+		return false, "processedReceipts must be a contiguous array"
+	end
+	if #receipts > MAX_PROCESSED_RECEIPTS then
+		return false, "processedReceipts exceeds cap"
+	end
+	local receiptStringCheck = Validators.boundedString(1, 128)
+	for _, receiptId in receipts do
+		if not receiptStringCheck(receiptId) then
+			return false, "invalid receiptId entry"
+		end
+	end
+
+	return true, nil
+end
+
+function ProfileSchema.toClientSnapshot(data: PlayerProfileData): ClientProfileSnapshot
+	return {
+		schemaVersion = data.schemaVersion,
+		wallet = TableUtil.Copy(data.wallet, true),
+		progression = TableUtil.Copy(data.progression, true),
+		cityLayout = TableUtil.Copy(data.cityLayout, true),
+		garage = TableUtil.Copy(data.garage, true),
+		settings = TableUtil.Copy(data.settings, true),
+	}
+end
+
+return table.freeze(ProfileSchema)

@@ -1,0 +1,13 @@
+{
+  "languageMode": "strict",
+  "lint": {
+    "*": true
+  },
+  "lintErrors": false,
+  "typeErrors": true,
+  "aliases": {
+    "shared": "src/shared",
+    "server": "src/server",
+    "client": "src/client"
+  }
+}

@@ -1,0 +1,177 @@
+--!strict
+--[[
+	DataService.luau — Server-authoritative player profile lifecycle service.
+
+	Wraps MadStudioRoblox/ProfileStore (Apache-2.0) with:
+	  - Session locking & clean OnSessionEnd release handling
+	  - GDPR UserId tagging (`AddUserId`)
+	  - Mandatory versioned migration & deep schema validation (`ProfileMigrations`)
+	  - Strict server-only read/mutate gates (raw Profile.Data is never exposed to clients)
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Packages = ReplicatedStorage:WaitForChild("Packages")
+
+local ProfileMigrations = require(Shared.Data.ProfileMigrations)
+local ProfileSchema = require(Shared.Data.ProfileSchema)
+local Signal = require(Packages.Signal)
+local TableUtil = require(Packages.TableUtil)
+local Types = require(Shared.Core.Types)
+
+local ProfileStore = require(script.Parent.Parent.Vendor.ProfileStore)
+
+local STORE_NAME = "MCT_PlayerProfiles_v1"
+
+type LoadedSession = {
+	rawProfile: any,
+	data: ProfileSchema.PlayerProfileData,
+}
+
+local DataService = {
+	Name = "DataService",
+	Priority = 100, -- Boots before gameplay services that depend on persisted state
+	ProfileLoaded = Signal.new(),
+	ProfileReleasing = Signal.new(),
+}
+
+local store: any = nil
+local sessions: { [Player]: LoadedSession } = {}
+
+local function keyForUserId(userId: number): string
+	return string.format("Player_%d", userId)
+end
+
+function DataService:Init()
+	local baseStore = ProfileStore.New(STORE_NAME, ProfileSchema.createDefault())
+	-- Use Mock store automatically in Studio offline tests if DataStore access is unavailable.
+	if RunService:IsStudio() and ProfileStore.DataStoreState == "NoAccess" then
+		warn("[DataService] Studio DataStore access disabled; falling back to ProfileStore.Mock")
+		store = baseStore.Mock
+	else
+		store = baseStore
+	end
+end
+
+function DataService:Start()
+	-- Player lifecycle is dispatched deterministically by ServiceRegistry.
+end
+
+function DataService:OnPlayerAdded(player: Player)
+	assert(store ~= nil, "[DataService] Store not initialized")
+
+	local profile = store:StartSessionAsync(keyForUserId(player.UserId), {
+		Cancel = function(): boolean
+			return player.Parent ~= Players
+		end,
+	})
+
+	if profile == nil then
+		if player.Parent == Players then
+			player:Kick("Unable to acquire your city profile lock. Please rejoin in a moment.")
+		end
+		return
+	end
+
+	profile:AddUserId(player.UserId)
+
+	if player.Parent ~= Players then
+		profile:EndSession()
+		return
+	end
+
+	local migrated = ProfileMigrations.migrateAndValidate(profile.Data)
+	if not migrated.ok then
+		warn(
+			string.format(
+				"[DataService] Profile validation/migration failed for UserId %d: %s",
+				player.UserId,
+				migrated.err
+			)
+		)
+		profile:EndSession()
+		player:Kick("Your save data could not be safely validated. No data was overwritten.")
+		return
+	end
+
+	-- Commit validated, migrated table back to Profile.Data atomically before session activates.
+	profile.Data = migrated.value
+
+	local session: LoadedSession = {
+		rawProfile = profile,
+		data = migrated.value,
+	}
+	sessions[player] = session
+
+	profile.OnSessionEnd:Connect(function()
+		if sessions[player] == session then
+			DataService.ProfileReleasing:Fire(player)
+			sessions[player] = nil
+		end
+		if player.Parent == Players then
+			player:Kick("Your profile session ended or was opened on another server.")
+		end
+	end)
+
+	DataService.ProfileLoaded:Fire(player, ProfileSchema.toClientSnapshot(session.data))
+end
+
+function DataService:OnPlayerRemoving(player: Player)
+	local session = sessions[player]
+	if session ~= nil then
+		DataService.ProfileReleasing:Fire(player)
+		sessions[player] = nil
+		session.rawProfile:EndSession()
+	end
+end
+
+function DataService.isLoaded(player: Player): boolean
+	local session = sessions[player]
+	return session ~= nil and session.rawProfile:IsActive()
+end
+
+function DataService.getSnapshot(player: Player): ProfileSchema.ClientProfileSnapshot?
+	local session = sessions[player]
+	if session == nil then
+		return nil
+	end
+	return ProfileSchema.toClientSnapshot(session.data)
+end
+
+--[[
+	Executes a server-authoritative atomic mutation against a loaded player's profile.
+	Validates the resulting profile structure before committing; rolls back on error or
+	schema violation so invalid currency/ownership states can never enter Profile.Data.
+]]
+function DataService.mutate(
+	player: Player,
+	mutator: (draft: ProfileSchema.PlayerProfileData) -> ()
+): Types.Result<ProfileSchema.ClientProfileSnapshot, string>
+	local session = sessions[player]
+	if session == nil or not session.rawProfile:IsActive() then
+		return { ok = false, err = "profile_not_active" }
+	end
+
+	local draft = TableUtil.Copy(session.data, true)
+	local okCall, callErr = pcall(mutator, draft)
+	if not okCall then
+		return { ok = false, err = string.format("mutation_error:%s", tostring(callErr)) }
+	end
+
+	local valid, validErr = ProfileSchema.validate(draft)
+	if not valid then
+		return { ok = false, err = string.format("schema_violation:%s", tostring(validErr)) }
+	end
+
+	session.data = draft
+	session.rawProfile.Data = draft
+	return {
+		ok = true,
+		value = ProfileSchema.toClientSnapshot(draft),
+	}
+end
+
+return DataService

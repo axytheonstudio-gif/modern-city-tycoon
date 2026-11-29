@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "arena/**"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Phase 0 Validation Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify architecture, strict-Luau & license governance
+        run: python3 tools/verify_foundation.py
+
+      - name: Setup Rokit toolchain
+        uses: CompeyDev/setup-rokit@v0.2.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install pinned tools from rokit.toml
+        run: rokit install --no-trust-check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install approved Wally packages
+        run: wally install
+
+      - name: Check formatting (StyLua)
+        run: |
+          stylua --check \
+            src/shared/Core \
+            src/shared/Data \
+            src/shared/Net \
+            src/shared/Security \
+            src/server/Core \
+            src/server/Net \
+            src/server/Security \
+            src/server/Services \
+            src/server/init.server.luau \
+            src/client \
+            tests
+
+      - name: Lint authored code (Selene)
+        run: selene src
+
+      - name: Run headless automated specs (Lune)
+        run: lune run tests/run
+
+      - name: Build Rojo place artifacts (Main + Isolated A-Chassis Sandbox)
+        run: |
+          mkdir -p build
+          rojo build default.project.json -o build/modern-city-tycoon.rbxlx
+          rojo build achassis-sandbox.project.json -o build/achassis-sandbox.rbxlx
+          python3 tools/verify_rbxlx.py
