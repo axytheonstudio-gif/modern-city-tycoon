@@ -188,7 +188,7 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 		local accessBadge = el("Frame", {
 			Name = "AccessStatusBadge",
 			AnchorPoint = Vector2.new(1, 0),
-			Position = UDim2.new(1, 0, 0, 0),
+			Position = UDim2.fromScale(1, 0),
 			Size = UDim2.fromOffset(108, 24),
 			BackgroundColor3 = function()
 				local myRec = findPlotRecord(model.plots(), model.assignedPlotId())
@@ -388,7 +388,7 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 			Name = "CityPlotDirectoryDrawer",
 			AnchorPoint = Vector2.new(1, 0),
 			Position = UDim2.new(1, -14, 0, 14),
-			Size = UDim2.new(0.45, 0, 0.72, 0),
+			Size = UDim2.fromScale(0.45, 0.72),
 			BackgroundColor3 = Theme.Palette.SurfacePrimary,
 			BackgroundTransparency = 0.04,
 			BorderSizePixel = 0,

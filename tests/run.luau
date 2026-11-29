@@ -59,7 +59,7 @@ for _, specFile in specFiles do
 end
 
 local passed, failed, failures = runner.summary()
-print(string.format("\nPhase 0 Specs Summary: %d passed, %d failed", passed, failed))
+print(string.format("\nAutomated Specs Summary: %d passed, %d failed", passed, failed))
 
 if failed > 0 then
 	for _, f in failures do
