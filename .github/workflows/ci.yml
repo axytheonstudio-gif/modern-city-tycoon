@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   validate:
-    name: Phase 0 Validation Gate
+    name: Architecture & Validation Gate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
