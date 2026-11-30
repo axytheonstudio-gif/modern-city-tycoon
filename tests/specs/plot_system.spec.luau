@@ -527,6 +527,332 @@ return function(dm, describe, expect)
 					mockPlayerGui:Destroy()
 				end
 			)
+
+			it(
+				"resolves Player:IsFriendsWithAsync outside Heartbeat, deduplicates concurrent lookups, caches allow/deny with TTL, fails closed on unknown, and cleans up on leave",
+				function()
+					local simClock = 1000.0
+					local apiCallCount = 0
+					local shouldThrowError = false
+					local yieldQueue: { { thread: thread, visitorId: number, ownerId: number } } =
+						{}
+					local yieldMode = true
+
+					dm.setFriendsAsyncInterceptor(function(plr, ownerUserId)
+						apiCallCount += 1
+						if shouldThrowError then
+							error("Simulated Roblox Friends web service failure")
+						end
+						if yieldMode then
+							table.insert(yieldQueue, {
+								thread = coroutine.running(),
+								visitorId = plr.UserId,
+								ownerId = ownerUserId,
+							})
+							return coroutine.yield()
+						end
+						return plr.UserId == 3102 and ownerUserId == 3101
+					end)
+
+					local manager = PlotService.createManager({
+						dataService = DataService,
+						buildWorld = false,
+						friendshipCacheTtlSeconds = 30.0,
+						clock = function()
+							return simClock
+						end,
+					})
+
+					local owner = dm.createMockPlayer(3101, "AsyncOwner")
+					local friendPlr = dm.createMockPlayer(3102, "AsyncFriend")
+					local strangerPlr = dm.createMockPlayer(3103, "AsyncStranger")
+
+					-- Confirm deprecated Player:IsFriendsWith() is forbidden
+					expect.throws(function()
+						owner:IsFriendsWith(3102)
+					end, "deprecated IsFriendsWith must throw")
+
+					local _ownerChar, ownerHrp = attachCharacter(owner)
+					local _friendChar, friendHrp = attachCharacter(friendPlr)
+					local _strangerChar, strangerHrp = attachCharacter(strangerPlr)
+
+					DataService:OnPlayerAdded(owner)
+					DataService:OnPlayerAdded(friendPlr)
+					DataService:OnPlayerAdded(strangerPlr)
+
+					expect.truthy(manager:claimPlot(owner, "plot_1").ok)
+					local plot1Def = CityWorldConfig.getPlotDefinition("plot_1")
+
+					-- Switch plot_1 to FRIENDS_ONLY while yieldMode=true:
+					-- Background warmup starts 2 async lookups (3102->3101 and 3103->3101) outside Heartbeat, both currently suspended in flight.
+					expect.truthy(manager:setAccessMode(owner, "FRIENDS_ONLY").ok)
+					expect.equal(apiCallCount, 2, "two initial background warmups started")
+					expect.equal(#yieldQueue, 2, "both lookups suspended asynchronously")
+
+					-- 1. Unknown (in-flight) friendship status MUST fail closed synchronously, and Heartbeat MUST NOT yield or call IsFriendsWithAsync!
+					expect.equal(manager:getCachedFriendship(3102, 3101), nil)
+					local canEnterWhilePending, pendingReason =
+						manager:canPlayerEnterPlot(friendPlr, "plot_1")
+					expect.falsy(canEnterWhilePending, "unknown friendship fails closed")
+					expect.equal(pendingReason, "friends_only")
+
+					friendHrp.Position = dm.Vector3.new(plot1Def.center.x, 3.5, plot1Def.center.z)
+					ownerHrp.Position = dm.Vector3.new(plot1Def.center.x, 3.5, plot1Def.center.z)
+
+					local callsBeforeHeartbeat = apiCallCount
+					local hbCo = coroutine.create(function()
+						dm.stepHeartbeat(0.05)
+					end)
+					local hbOk, hbErr = coroutine.resume(hbCo)
+					expect.truthy(hbOk, tostring(hbErr))
+					expect.equal(
+						coroutine.status(hbCo),
+						"dead",
+						"Heartbeat enforcement never yields"
+					)
+					expect.equal(
+						apiCallCount,
+						callsBeforeHeartbeat,
+						"Heartbeat never calls Player:IsFriendsWithAsync"
+					)
+					expect.equal(
+						friendHrp.Position.X,
+						plot1Def.safeEjectionPosition.x,
+						"uncached visitor ejected fail-closed during Heartbeat"
+					)
+					expect.equal(
+						ownerHrp.Position.X,
+						plot1Def.center.x,
+						"owner always stays on FRIENDS_ONLY plot"
+					)
+
+					-- 2. Concurrent lookup deduplication: launch two concurrent requestVisit calls + warmFriendshipAsync while (3102, 3101) is STILL in flight!
+					local visitResults: { any } = {}
+					for idx = 1, 2 do
+						local co = coroutine.create(function()
+							visitResults[idx] = manager:requestVisit(friendPlr, "plot_1")
+						end)
+						assert(coroutine.resume(co))
+						expect.equal(
+							coroutine.status(co),
+							"suspended",
+							"requestVisit yields cleanly outside Heartbeat awaiting in-flight lookup"
+						)
+					end
+					manager:warmFriendshipAsync(friendPlr, 3101)
+					expect.equal(
+						apiCallCount,
+						2,
+						"concurrent requestVisit + warmFriendshipAsync deduplicated into existing lookup"
+					)
+
+					-- Resolve both suspended IsFriendsWithAsync calls (friendPlr=true, strangerPlr=false)
+					local pendingBatch = table.clone(yieldQueue)
+					table.clear(yieldQueue)
+					for _, item in pendingBatch do
+						local answer = (item.visitorId == 3102 and item.ownerId == 3101)
+						assert(coroutine.resume(item.thread, answer))
+					end
+
+					-- Both deduplicated requestVisit callers resumed with ok=true!
+					expect.truthy(visitResults[1] ~= nil and visitResults[1].ok)
+					expect.truthy(visitResults[2] ~= nil and visitResults[2].ok)
+					expect.equal(friendHrp.Position.X, plot1Def.entrancePosition.x)
+
+					-- 3. Cached allow/deny decisions: zero additional API calls while within TTL
+					expect.equal(manager:getCachedFriendship(3102, 3101), true)
+					expect.equal(manager:getCachedFriendship(3103, 3101), false)
+					expect.equal(manager:getFriendshipCacheSize(), 2)
+
+					local callsAfterCacheWarm = apiCallCount
+					local friendAllowedCached = manager:canPlayerEnterPlot(friendPlr, "plot_1")
+					local strangerAllowedCached, strangerReason =
+						manager:canPlayerEnterPlot(strangerPlr, "plot_1")
+					expect.truthy(friendAllowedCached)
+					expect.falsy(strangerAllowedCached)
+					expect.equal(strangerReason, "friends_only")
+
+					-- Repeated requestVisit & Heartbeat steps use cached true/false without calling API
+					expect.truthy(manager:requestVisit(friendPlr, "plot_1").ok)
+					expect.falsy(manager:requestVisit(strangerPlr, "plot_1").ok)
+					friendHrp.Position = dm.Vector3.new(plot1Def.center.x, 3.5, plot1Def.center.z)
+					strangerHrp.Position = dm.Vector3.new(plot1Def.center.x, 3.5, plot1Def.center.z)
+					dm.stepHeartbeat(0.05)
+					expect.equal(
+						friendHrp.Position.X,
+						plot1Def.center.x,
+						"cached friend stays inside plot"
+					)
+					expect.equal(
+						strangerHrp.Position.X,
+						plot1Def.safeEjectionPosition.x,
+						"cached non-friend ejected"
+					)
+					expect.equal(
+						apiCallCount,
+						callsAfterCacheWarm,
+						"cached allow/deny made zero extra API calls"
+					)
+
+					-- 4. Cache expiration policy: advance clock past 30s TTL -> entry expires & fails closed until refreshed outside Heartbeat
+					simClock += 31.0
+					expect.equal(manager:getCachedFriendship(3102, 3101), nil)
+					expect.equal(manager:getFriendshipCacheSize(), 0)
+
+					dm.stepHeartbeat(0.05)
+					expect.equal(
+						friendHrp.Position.X,
+						plot1Def.safeEjectionPosition.x,
+						"expired friendship cache entry fails closed in Heartbeat without calling API"
+					)
+					expect.equal(apiCallCount, callsAfterCacheWarm)
+
+					-- 5. API failure -> unknown friendship result fails closed
+					yieldMode = false
+					shouldThrowError = true
+					local errVisit = manager:requestVisit(friendPlr, "plot_1")
+					expect.falsy(errVisit.ok, "throwing IsFriendsWithAsync fails closed")
+					expect.equal(errVisit.err, "friends_only")
+					expect.equal(manager:getCachedFriendship(3102, 3101), nil)
+
+					-- Recover API -> refresh cache outside Heartbeat, then verify cleanup when players leave
+					shouldThrowError = false
+					expect.truthy(manager:requestVisit(friendPlr, "plot_1").ok)
+					expect.equal(manager:getCachedFriendship(3102, 3101), true)
+					expect.equal(manager:getFriendshipCacheSize(), 1)
+
+					-- Start an in-flight lookup for strangerPlr, then disconnect strangerPlr mid-flight to verify stale result cannot populate cache
+					yieldMode = true
+					manager:warmFriendshipAsync(strangerPlr, 3101)
+					expect.equal(#yieldQueue, 1)
+					local staleItem = yieldQueue[1]
+					table.clear(yieldQueue)
+
+					strangerPlr.Parent = nil
+					manager:onPlayerRemoving(strangerPlr)
+					DataService:OnPlayerRemoving(strangerPlr)
+					assert(coroutine.resume(staleItem.thread, true))
+					expect.equal(
+						manager:getCachedFriendship(3103, 3101),
+						nil,
+						"disconnected player's in-flight lookup never populates cache"
+					)
+
+					-- Disconnect friendPlr (plotless visitor) -> cleans up (3102, 3101) cache entry
+					friendPlr.Parent = nil
+					manager:onPlayerRemoving(friendPlr)
+					DataService:OnPlayerRemoving(friendPlr)
+					expect.equal(manager:getCachedFriendship(3102, 3101), nil)
+					expect.equal(manager:getFriendshipCacheSize(), 0)
+
+					-- Re-add a visitor, cache entry against owner, then disconnect owner -> cleans up all entries keyed by ownerUserId
+					yieldMode = false
+					local lateFriend = dm.createMockPlayer(3102, "AsyncFriendRejoined")
+					DataService:OnPlayerAdded(lateFriend)
+					expect.truthy(manager:requestVisit(lateFriend, "plot_1").ok)
+					expect.equal(manager:getFriendshipCacheSize(), 1)
+
+					owner.Parent = nil
+					manager:onPlayerRemoving(owner)
+					DataService:OnPlayerRemoving(owner)
+					expect.equal(
+						manager:getFriendshipCacheSize(),
+						0,
+						"owner disconnect cleans up cached friendship entries"
+					)
+
+					dm.setFriendsAsyncInterceptor(nil)
+					manager:shutdown()
+					lateFriend.Parent = nil
+					DataService:OnPlayerRemoving(lateFriend)
+					owner:Destroy()
+					friendPlr:Destroy()
+					strangerPlr:Destroy()
+					lateFriend:Destroy()
+				end
+			)
+
+			it(
+				"aborts plot claim cleanly when persistence mutation fails, leaving plot available with zero partial ownership",
+				function()
+					local failNextMutate = true
+					local failingDataService = {
+						ProfileReleasing = nil,
+						isLoaded = function(plr)
+							return DataService.isLoaded(plr)
+						end,
+						getSnapshot = function(plr)
+							return DataService.getSnapshot(plr)
+						end,
+						mutate = function(plr, mutator)
+							if failNextMutate then
+								return {
+									ok = false,
+									err = "schema_violation:simulated_persistence_failure",
+								}
+							end
+							return DataService.mutate(plr, mutator)
+						end,
+					}
+
+					local worldHolder = dm.Instance.new("Folder", dm.workspace)
+					worldHolder.Name = "FailedMutateWorld"
+					local manager = PlotService.createManager({
+						dataService = failingDataService,
+						worldParent = worldHolder,
+						buildWorld = true,
+					})
+
+					local p1 = dm.createMockPlayer(3201, "PersistenceFailMayor")
+					local p2 = dm.createMockPlayer(3202, "HealthyMayor")
+					DataService:OnPlayerAdded(p1)
+					DataService:OnPlayerAdded(p2)
+
+					-- 1. Failed mutation during claimPlot returns persistence_failed error and commits ZERO ownership state
+					local failedClaim = manager:claimPlot(p1, "plot_1")
+					expect.falsy(failedClaim.ok)
+					expect.truthy(
+						string.find(tostring(failedClaim.err), "^persistence_failed:") ~= nil,
+						"returns persistence_failed error"
+					)
+					expect.equal(
+						manager:getAssignedPlotId(3201),
+						nil,
+						"no plot assigned to p1 after failed mutation"
+					)
+					expect.equal(
+						manager:getPlotState("plot_1").ownerUserId,
+						nil,
+						"plot_1 remains unclaimed"
+					)
+					expect.equal(
+						manager.world.plotRefs["plot_1"].ownerLabel.Text,
+						"UNCLAIMED",
+						"world signage untouched"
+					)
+
+					-- 2. Because plot_1 was not partially claimed, HealthyMayor immediately claims plot_1 once persistence works
+					failNextMutate = false
+					local p2Claim = manager:claimPlot(p2, "plot_1")
+					expect.truthy(p2Claim.ok, "plot_1 remained available after failed claim")
+					expect.equal(p2Claim.value.plotId, "plot_1")
+					expect.equal(manager:getPlotState("plot_1").ownerUserId, 3202)
+
+					-- 3. p1 was not left in a phantom duplicate_claim state and can now cleanly claim the next free plot (plot_2)
+					local p1Retry = manager:claimPlot(p1, nil)
+					expect.truthy(p1Retry.ok, "p1 cleanly claims plot_2 after persistence recovers")
+					expect.equal(p1Retry.value.plotId, "plot_2")
+					expect.equal(manager:getAssignedPlotId(3201), "plot_2")
+
+					manager:shutdown()
+					for _, plr in { p1, p2 } do
+						plr.Parent = nil
+						DataService:OnPlayerRemoving(plr)
+						plr:Destroy()
+					end
+					worldHolder:Destroy()
+				end
+			)
 		end
 	)
 end

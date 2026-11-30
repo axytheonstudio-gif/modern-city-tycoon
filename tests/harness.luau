@@ -1044,6 +1044,9 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 		return string.format("%d:%d", b, a)
 	end
 
+	local friendsAsyncInterceptor: ((player: any, otherUserId: number) -> boolean)? = nil
+	local inHeartbeatStep = false
+
 	local function createMockPlayer(userId: number, name: string)
 		local player = createNode(name, "Player", services.Players, nil)
 		local pProps = rawget(player, "__props")
@@ -1057,7 +1060,20 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 			pp.__kickReason = reason or ""
 			selfPlr.Parent = nil
 		end
-		function pProps.IsFriendsWith(selfPlr: any, otherUserId: number): boolean
+		function pProps.IsFriendsWith(_selfPlr: any, _otherUserId: number): boolean
+			error(
+				"Deprecated Player:IsFriendsWith() must not be called; use Player:IsFriendsWithAsync()",
+				2
+			)
+		end
+		function pProps.IsFriendsWithAsync(selfPlr: any, otherUserId: number): boolean
+			assert(
+				not inHeartbeatStep,
+				"Player:IsFriendsWithAsync() must never be called inside RunService.Heartbeat"
+			)
+			if friendsAsyncInterceptor ~= nil then
+				return friendsAsyncInterceptor(selfPlr, otherUserId)
+			end
 			if selfPlr.UserId == otherUserId then
 				return true
 			end
@@ -1091,6 +1107,9 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 		setFriends = function(userIdA: number, userIdB: number, areFriends: boolean)
 			friendPairs[makeFriendKey(userIdA, userIdB)] = if areFriends then true else nil
 		end,
+		setFriendsAsyncInterceptor = function(fn: ((player: any, otherUserId: number) -> boolean)?)
+			friendsAsyncInterceptor = fn
+		end,
 		getClock = function(): number
 			return virtualClock
 		end,
@@ -1102,7 +1121,14 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 			local stepDt = dt or 0.05
 			virtualClock += stepDt
 			virtualTime += stepDt
-			services.RunService.Heartbeat:Fire(stepDt)
+			inHeartbeatStep = true
+			local ok, err = pcall(function()
+				services.RunService.Heartbeat:Fire(stepDt)
+			end)
+			inHeartbeatStep = false
+			if not ok then
+				error(err, 2)
+			end
 		end,
 		triggerBindToClose = function()
 			for _, cb in table.clone(bindToCloseCallbacks) do

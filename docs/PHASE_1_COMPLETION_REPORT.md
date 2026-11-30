@@ -1,7 +1,7 @@
 # Phase 1 Completion Report — Downtown Hub & Player Plot System
 
 - **Project**: AXYTHEON — Modern City Tycoon
-- **Phase**: Phase 1 — Downtown Hub & Player Plot System (`0.2.0-phase1`)
+- **Phase**: Phase 1 — Downtown Hub & Player Plot System (`0.2.0-phase1`, including Phase 1 Code Review Fixes)
 - **Branch**: `arena/a75f39cf-modern-city-tycoon` (built atop approved Phase 0 baseline `5eca88e`)
 - **Language & Mode**: Strict Luau (`--!strict` enforced across all 22 authored modules)
 - **Approved Stack Preserved**: `Rojo 7.7.1`, `Wally 0.3.2`, `StyLua 2.6.0`, `Selene 0.32.0`, `Lune 0.11.1`, `ProfileStore` (vendored), `Signal`, `Trove`, `Vide 0.4.1` (provisional UI) — zero unapproved dependencies (`Fusion`, `Charm`, `Cmdr`, etc. remain absent)
@@ -14,8 +14,8 @@ Phase 1 delivers the spatial, server-authoritative, and UI foundation for **Mode
 
 1. **Downtown Hub Greybox (`CityWorldConfig` + `CityWorldBuilder`)**: A clean, modular, expandable `317`-part anchored 3D greybox world (`Workspace.CityWorld`) with a central plaza and monument, `SpawnLocation`, inner ring road and four arterial avenues with lane markings, raised sidewalks, `20` illuminated streetlights, `16` decorative two-tier trees, `5` directional city signs, a placeholder **Auto Dealership** (Northeast block), a placeholder **Downtown Business District** (`3` stepped commercial towers, Northwest block), and balancing civic/park blocks.
 2. **Eight Player Plots (`plot_1` .. `plot_8`)**: Eight `96 × 96` stud (`24 × 24` cells at the `4`-stud Paddock grid) player plots arranged symmetrically along the North, East, South, and West avenues with `>= 68` studs separation across avenues, `>= 90` studs diagonal separation, defined curb/corner boundaries, road access aprons, entrance pads, and live server-driven `SurfaceGui` plot signage.
-3. **Server-Authoritative `PlotService`**: Registered in `ServiceRegistry` (`Priority = 80`, booting after `DataService` at `Priority = 100`) and backed by `Trove`. Handles automatic plot assignment on join, `UserId`-keyed ownership tracking, duplicate claim prevention, 9th-player full-server overflow handling, safe rejection when a player's profile fails to load, disconnect & `ProfileStore` session-release cleanup, and `game:BindToClose` shutdown release.
-4. **Server-Enforced Visiting Permissions (`PUBLIC`, `FRIENDS_ONLY`, `PRIVATE`)**: Validated exclusively on the server for both `RequestVisitPlot` travel requests and continuous `RunService.Heartbeat` 3D AABB boundary checks (ejecting unauthorized walk-in or client-teleported characters to a safe public sidewalk coordinate outside the plot).
+3. **Server-Authoritative `PlotService` with Persistence-Verified Allocation**: Registered in `ServiceRegistry` (`Priority = 80`, booting after `DataService` at `Priority = 100`) and backed by `Trove`. Verifies `DataService.mutate` succeeds **before** committing in-memory plot ownership, tracks ownership by `UserId`, prevents duplicate or partial claims, handles 9th-player full-server overflow, safely skips/rejects players whose profiles failed to load, and releases plots on disconnect, `ProfileStore` session release, and `game:BindToClose` shutdown.
+4. **Server-Enforced Visiting Permissions (`PUBLIC`, `FRIENDS_ONLY`, `PRIVATE`) with Non-Yielding Cached Boundary Guard**: Resolves friendship status asynchronously outside `Heartbeat` via `Player:IsFriendsWithAsync()` into a deduplicated, TTL-expiring (`120s` default) server cache keyed by `(visitorUserId, ownerUserId)`. Both `canPlayerEnterPlot()` and `enforcePlotBoundaries()` (connected to `RunService.Heartbeat`) are strictly synchronous, cache-only, and fail-closed whenever friendship status is unknown or expired.
 5. **Non-Destructive Data Integration (`Schema v1 -> v2`)**: Extends `ProfileSchema` (`CURRENT_SCHEMA_VERSION = 2`) with `plotPreferences = { defaultAccessMode, preferredPlotIndex }` and adds a `v1 -> v2` migration in `ProfileMigrations.luau` that preserves 100% of existing player `wallet`, `cityLayout`, `progression`, `garage`, `settings`, and `processedReceipts` data.
 6. **Provisional Cross-Platform `Vide` HUD (`PlotHud` + `PlotController`)**: Responsive PC/mobile/tablet `ScreenGui` (`MCT_PlotHud`) with `>= 48px` touch targets displaying the player's assigned plot, owner name, live access status badge, `Public` / `Friends` / `Private` permission selector, `My Plot` / `Hub` quick travel, 8-plot city directory with `Visit` actions, and notification toasts.
 
@@ -62,19 +62,25 @@ Phase 1 delivers the spatial, server-authoritative, and UI foundation for **Mode
 
 ### `PlotService` (`src/server/Services/PlotService.luau`)
 - **Lifecycle Priority**: Registered in `ServiceRegistry` at `Priority = 80` below `DataService` (`Priority = 100`). On player join, `DataService:OnPlayerAdded` loads and migrates the `ProfileStore` session first, then `PlotService:OnPlayerAdded` assigns a plot. On player leave, `ServiceRegistry` dispatches `OnPlayerRemoving` in reverse order (`PlotService` releases the temporary server plot assignment before `DataService` ends the `ProfileStore` session).
-- **Ownership & Overflow Rules**:
-  - Tracks active assignments in `plotIdByUserId: { [number]: string }` keyed strictly by `Player.UserId`.
+- **Persistence-Verified Atomic Allocation & Overflow Rules**:
+  - Tracks active assignments in `plotIdByUserId: { [number]: string }` plus in-flight claim guards (`claimingByUserId`, `claimingByPlotId`).
+  - Executes `dataSvc.mutate(player, ...)` and verifies `mutateResult.ok == true` **before** committing any in-memory ownership state (`ownerUserId`, `ownerName`, `accessMode`, `claimTrove`, `plotIdByUserId`) or updating world signage. If persistence fails, `claimPlot` returns `{ ok = false, err = "persistence_failed:..." }`, leaving the plot completely unclaimed and available with zero partial ownership or phantom duplicate-claim state.
   - Rejects duplicate claims (`err = "duplicate_claim"`), unloaded profiles (`err = "profile_not_loaded"`), invalid plot IDs (`err = "invalid_plot"`), occupied plots (`err = "plot_occupied"`), and >8 concurrent claimants (`err = "no_plots_available"`).
-  - Honors `profile.plotPreferences.preferredPlotIndex` (`1..8`) when that slot is currently unoccupied, otherwise falls back deterministically to the lowest unoccupied plot (`plot_1 .. plot_8`).
+  - Honors `profile.plotPreferences.preferredPlotIndex` (`1..8`) when unoccupied, otherwise falls back deterministically to the lowest unoccupied plot (`plot_1 .. plot_8`).
   - Cleans per-claim `Trove` scopes (`claimTrove:Clean()`), resets world signage to `UNCLAIMED` / `AVAILABLE PLOT`, and releases all active plots on `ProfileReleasing` and `game:BindToClose` (`manager:shutdown()`).
 
-### Visiting Permissions & 3D Boundary Enforcement
+### Visiting Permissions, Async Friendship Cache & Non-Yielding 3D Boundary Guard
 - **`PUBLIC`**: Owner and any player in the server may visit via `RequestVisitPlot` or walk onto the plot.
-- **`FRIENDS_ONLY`**: Only the plot owner and players verified on the server via `pcall(visitor.IsFriendsWith, visitor, ownerUserId)` may enter or teleport to the plot.
+- **`FRIENDS_ONLY`**:
+  - Uses `Player:IsFriendsWithAsync(ownerUserId)` (replacing deprecated `Player:IsFriendsWith()`).
+  - Caches allow/deny boolean outcomes on the server in `friendshipCache` keyed by `(visitorUserId, ownerUserId)` (`"%d:%d"`) with a configurable TTL expiration policy (`DEFAULT_FRIENDSHIP_CACHE_TTL_SECONDS = 120.0`).
+  - Deduplicates concurrent lookups for the same `(visitorUserId, ownerUserId)` pair via `inFlightFriendLookups` so simultaneous `requestVisit` and background warmup calls share a single `Player:IsFriendsWithAsync` request.
+  - Performs all async friendship lookups strictly **outside** `RunService.Heartbeat` (on `requestVisit`, player join against active `FRIENDS_ONLY` plots, claiming a plot with saved `FRIENDS_ONLY` preference, and switching a plot to `FRIENDS_ONLY`).
+  - Cleans up all cache entries and cancels/invalidates in-flight lookups (guarded by per-user monotonic epochs `userCleanupEpoch`) whenever either the visitor or the plot owner leaves (`onPlayerRemoving`, `releasePlotForUserId`, and `shutdown()`).
 - **`PRIVATE`**: Only the plot owner (`visitor.UserId == slot.ownerUserId`) may enter or teleport to the plot.
-- **Dual Enforcement**:
-  1. `RequestVisitPlot` checks `canPlayerEnterPlot` on the server before pivoting the visitor's character.
-  2. `RunService.Heartbeat` runs `enforcePlotBoundaries()` on the server (and immediately whenever a plot is claimed with non-public preferences or switched to `FRIENDS_ONLY` / `PRIVATE`), ejecting unauthorized characters inside `PlotBounds` (`Y` in `[-6, 120]`) to `safeEjectionPosition` on the public avenue sidewalk with zeroed assembly velocity and a `2.5s`-throttled notification.
+- **Synchronous Cache-Only Gate & Fail-Closed Enforcement**:
+  - `canPlayerEnterPlot()` and `enforcePlotBoundaries()` are 100% synchronous and cache-only: they never call or spawn `Player:IsFriendsWithAsync` and never yield inside `RunService.Heartbeat`.
+  - Whenever friendship status is unknown (lookup still in flight, expired past TTL, or `Player:IsFriendsWithAsync` threw an error), `canPlayerEnterPlot` **fails closed** (`false, "friends_only"`), and `enforcePlotBoundaries()` ejects unauthorized characters inside `PlotBounds` (`Y` in `[-6, 120]`) to `safeEjectionPosition` on the public sidewalk with zeroed assembly velocity.
 
 ### Data Integration (`Schema v1 -> v2`)
 - **Single Persistence System**: Uses the existing `DataService` + `ProfileStore` exclusively; no secondary `DataStore` was created.
@@ -89,19 +95,29 @@ Phase 1 delivers the spatial, server-authoritative, and UI foundation for **Mode
 - **Validated & Rate-Limited Remotes (`src/shared/Net/Contract.luau` + `Validators.luau`)**:
   - `GetPlotDirectory`: `0` args, rate-limited (`capacity = 6`, `refillPerSecond = 2`).
   - `SetPlotAccessMode`: validated by `Validators.plotAccessMode()` (`"PUBLIC" | "FRIENDS_ONLY" | "PRIVATE"`), rate-limited (`capacity = 6`, `refillPerSecond = 2`), mutates **only** `plotIdByUserId[player.UserId]`.
-  - `RequestVisitPlot`: validated by `Validators.identifier(32)`, rate-limited (`capacity = 6`, `refillPerSecond = 1.5`), server-checked via `canPlayerEnterPlot`.
+  - `RequestVisitPlot`: validated by `Validators.identifier(32)`, rate-limited (`capacity = 3`, `refillPerSecond = 1.0`), server-checked via `resolveFriendshipAsync` + `canPlayerEnterPlot`.
 - **Sanitized Replication**: `PlotDirectoryUpdated` exposes only public plot metadata (`plotId`, `index`, `label`, `avenue`, `ownerUserId`, `ownerName`, `accessMode`) plus the recipient's `assignedPlotId` — never `ProfileStore` internals, `processedReceipts`, or other players' wallets/layouts.
 
 ---
 
-## 5. Module Inventory Added / Updated in Phase 1
+## 5. Phase 1 Code Review Corrections Summary
+
+| Review Finding | Resolution Implemented |
+| :--- | :--- |
+| **1. Deprecated `Player:IsFriendsWith()` & `Heartbeat` yielding risk** | Replaced `Player:IsFriendsWith()` with `Player:IsFriendsWithAsync()` in `PlotService.luau` (and made mock `Player:IsFriendsWith()` throw in `tests/harness.luau`). Added a `(visitorUserId, ownerUserId)` friendship cache with `120s` TTL expiration, concurrent lookup deduplication (`inFlightFriendLookups`), epoch-guarded player-leave cleanup, and async resolution strictly outside `Heartbeat`. Made `canPlayerEnterPlot()` and `enforcePlotBoundaries()` synchronous, cache-only, and fail-closed when friendship status is unknown. |
+| **2. Unchecked `dataSvc.mutate()` in `claimPlot()`** | Updated `claimPlot()` to execute `dataSvc.mutate()` and verify `mutateResult.ok == true` (plus re-verify shutdown/player/slot invariants) **before** committing any in-memory slot ownership, `claimTrove`, `plotIdByUserId`, or world sign updates. Returns `persistence_failed:<reason>` on failure while keeping the plot available and preventing partial or duplicate ownership. |
+| **3. Regression Test Coverage** | Added dedicated regression tests in `tests/specs/plot_system.spec.luau` covering async coroutine-yielding `IsFriendsWithAsync` lookups, zero API calls / zero coroutine yields inside `RunService.Heartbeat`, concurrent lookup deduplication, cached allow/deny hits, TTL expiration, fail-closed handling on in-flight & erroring lookups, visitor/owner disconnect cache & in-flight cleanup, and atomic rollback when plot-preference persistence fails. |
+
+---
+
+## 6. Module Inventory Added / Updated in Phase 1
 
 | Path | Role |
 | :--- | :--- |
 | `src/shared/Plots/PlotTypes.luau` | Strict shared types & constants for plots, bounds, access modes, and directory payloads |
 | `src/shared/World/CityWorldConfig.luau` | Deterministic coordinates for Downtown Hub landmarks, roads, props, and `plot_1..plot_8` |
 | `src/server/World/CityWorldBuilder.luau` | Builds `Workspace.CityWorld` (`317` anchored greybox `BasePart`s + live `SurfaceGui` signs) |
-| `src/server/Services/PlotService.luau` | Server-authoritative plot manager, permissions, 3D boundary guard, `DataService` sync |
+| `src/server/Services/PlotService.luau` | Server-authoritative plot manager, async `IsFriendsWithAsync` cache, non-yielding 3D boundary guard, persistence-verified `claimPlot` |
 | `src/client/UI/PlotHud.luau` | Provisional cross-platform `Vide` HUD (`MCT_PlotHud`) with `>= 48px` touch controls |
 | `src/client/Controllers/PlotController.luau` | Client controller wiring `ClientNet` plot remotes/events into reactive `Vide` sources |
 | `src/shared/Data/ProfileSchema.luau` | Bumped `CURRENT_SCHEMA_VERSION = 2` with validated `plotPreferences` |
@@ -110,38 +126,42 @@ Phase 1 delivers the spatial, server-authoritative, and UI foundation for **Mode
 | `src/shared/Net/Contract.luau` | Protocol `0.2.0-phase1` with `GetPlotDirectory`, `SetPlotAccessMode`, `RequestVisitPlot`, `PlotDirectoryUpdated`, `ServerNotification` |
 | `src/server/Services/DataService.luau` | Made `DataService:Init()` idempotent across multi-suite spec runs |
 | `src/server/init.server.luau` / `src/client/init.client.luau` | Wired `PlotService` (`Priority = 80`), `PlotController` (`Priority = 50`), and remotes |
-| `tests/harness.luau` & `tests/specs/plot_system.spec.luau` | Extended headless DataModel (`Vide` relative requires, UI/world instances, `IsFriendsWith`) + Phase 1 spec suite |
+| `tests/harness.luau` & `tests/specs/plot_system.spec.luau` | Headless DataModel (`IsFriendsWithAsync` + Heartbeat non-call assertion, `Vide` relative requires, UI/world instances) + `7` Phase 1 spec blocks |
 
 ---
 
-## 6. Verification & Automated Test Results
+## 7. Verification & Automated Test Results
 
-All local and GitHub Actions CI checks pass cleanly (`24 passed, 0 failed` across 6 spec files):
+All local and GitHub Actions CI checks pass cleanly (`26 passed, 0 failed` across 6 spec files):
 
-1. **`python3 tools/verify_foundation.py` (`4/4` PASS)**:
+1. **Foundation & Governance Verification (`python3 tools/verify_foundation.py` — `4/4` PASS)**:
    - Verified 5 JSON configs & Rojo service security properties (`HttpEnabled = false`, `RespectFilteringEnabled = true`, `LoadStringEnabled = false`, `StreamingEnabled = true`, zero `FilteringEnabled`).
    - Verified TOML manifests & strict dependency whitelist (zero `Fusion` or unapproved packages).
    - Verified 13 third-party license & provenance files.
    - Verified `--!strict` header and A-Chassis isolation across all `22` authored Luau modules.
 2. **Formatting & Static Analysis**:
-   - `stylua --check`: PASS across all shared, server, client, and test directories.
-   - `selene src`: PASS (`0` errors, `0` warnings).
-   - `luau-analyze --solver=new`: PASS (`0` type errors on strict shared plot/security schemas).
-3. **Automated Lune & Official Luau Spec Suite (`24 passed, 0 failed`)**:
-   - `plot_system.spec.luau` (`5` comprehensive test blocks):
+   - **StyLua (`stylua --check`)**: PASS across all shared, server, client, and test directories.
+   - **Selene (`selene src`)**: PASS (`0` errors, `0` warnings).
+   - **Luau Analysis (`luau-analyze --mode=strict --solver=new`)**: PASS (`0` strict type errors and `0` unused/shadow/unreachable lint issues across all `22` authored modules; fixed multi-return `string.gsub` inside `string.format` caught by `luau-analyze`).
+3. **Official Luau & Lune Automated Spec Suites (`26 passed, 0 failed` on both runtimes)**:
+   - `plot_system.spec.luau` (`7` comprehensive test blocks):
      - Downtown Hub greybox & 8-plot spatial non-overlap / road-access / live `SurfaceGui` signage verification.
      - Simultaneous 8-player allocation, 9th-player overflow rejection, duplicate claim prevention, unloaded-profile rejection, and disconnect release + slot reuse.
      - `PUBLIC`, `FRIENDS_ONLY`, and `PRIVATE` server permission checks, unauthorized `RequestVisitPlot` rejection, continuous 3D walk-in/teleport boundary ejection, and immediate ejection upon tightening access mode.
-     - `DataService` `v2` persistence across rejoin (restoring preferred plot & access mode while preserving `wallet.cash = 18500` and `cityLayout.cells`) plus `shutdown()` cleanup.
+     - `DataService` `v2` persistence across rejoin (restoring preferred plot & access mode while preserving `wallet.cash = 48000`, `progression.level = 5`, and `cityLayout.pieces`) plus `shutdown()` cleanup.
      - `ServerNet` payload validation, spoofing rejection, per-player rate limiting, and `PlotHud` (`Vide`) reactive UI mounting & callback flow.
-   - Phase 0 Regression Suites (`19/19` PASS): `net_validation.spec.luau`, `paddock_grid.spec.luau`, `profile_data.spec.luau` (including new `v1 -> v2` non-destructive migration preservation check), `service_bootstrap.spec.luau`, `vehicle_security.spec.luau`.
+     - Asynchronous `Player:IsFriendsWithAsync` coroutine lookup outside `Heartbeat`, non-yielding `Heartbeat` boundary enforcement (`0` API calls inside `Heartbeat`), concurrent lookup deduplication, cached allow/deny hits, `30s` TTL expiration, fail-closed handling on pending/throwing lookups, and visitor/owner disconnect cache + mid-flight cleanup.
+     - Failed `DataService.mutate` rollback during `claimPlot`, verifying `persistence_failed` error return, zero partial ownership state, plot availability for subsequent players, and clean recovery once persistence succeeds.
+   - Phase 0 Regression Suites (`19/19` PASS): `net_validation.spec.luau`, `paddock_grid.spec.luau`, `profile_data.spec.luau` (including `v1 -> v2` non-destructive migration preservation check), `service_bootstrap.spec.luau`, `vehicle_security.spec.luau`.
 4. **Rojo Place Compilation & XML Security Audit (`tools/verify_rbxlx.py`)**:
    - `rojo build default.project.json -o build/modern-city-tycoon.rbxlx`: PASS (zero A-Chassis instances leaked into main game place).
    - `rojo build achassis-sandbox.project.json -o build/achassis-sandbox.rbxlx`: PASS.
+5. **GitHub Actions CI**:
+   - Full `Architecture & Validation Gate` workflow passing end-to-end on `arena/a75f39cf-modern-city-tycoon`.
 
 ---
 
-## 7. Scope Boundaries Respected & Remaining Limitations
+## 8. Scope Boundaries Respected & Remaining Limitations
 
 ### Scope Boundaries Strictly Enforced
 - **No full building placement system** implemented (deferred to Phase 2+).

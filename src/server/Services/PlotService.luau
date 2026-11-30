@@ -1,8 +1,8 @@
 --!strict
 --[[
 	PlotService.luau — Server-authoritative player plot allocation, lifecycle,
-	visiting permissions (PUBLIC / FRIENDS_ONLY / PRIVATE), 3D boundary guard,
-	and DataService persistence integration (Phase 1).
+	visiting permissions (PUBLIC / FRIENDS_ONLY / PRIVATE), non-yielding cached
+	3D boundary guard, and DataService persistence integration (Phase 1).
 ]]
 
 local Players = game:GetService("Players")
@@ -29,6 +29,8 @@ export type PlotControllerOptions = {
 	worldParent: Instance?,
 	buildWorld: boolean?,
 	friendshipChecker: FriendshipChecker?,
+	friendshipCacheTtlSeconds: number?,
+	clock: (() -> number)?,
 	onDirectoryChanged: DirectoryBroadcaster?,
 	onNotifyPlayer: PlayerNotifier?,
 }
@@ -39,6 +41,19 @@ type PlotSlot = {
 	ownerName: string?,
 	accessMode: PlotTypes.PlotAccessMode,
 	claimTrove: any?,
+}
+
+type FriendshipCacheEntry = {
+	visitorUserId: number,
+	ownerUserId: number,
+	isFriend: boolean,
+	expiresAt: number,
+}
+
+type InFlightFriendshipLookup = {
+	visitorUserId: number,
+	ownerUserId: number,
+	waiters: { (boolean?) -> () },
 }
 
 export type PlotManager = {
@@ -54,6 +69,14 @@ export type PlotManager = {
 	getPlotState: (self: PlotManager, plotId: string) -> PlotTypes.PlotStateRecord?,
 	getAllPlotStates: (self: PlotManager) -> { PlotTypes.PlotStateRecord },
 	getDirectoryForPlayer: (self: PlotManager, player: Player) -> PlotTypes.PlotDirectoryPayload,
+	getCachedFriendship: (
+		self: PlotManager,
+		visitorUserId: number,
+		ownerUserId: number
+	) -> boolean?,
+	getFriendshipCacheSize: (self: PlotManager) -> number,
+	warmFriendshipAsync: (self: PlotManager, visitor: Player, ownerUserId: number) -> (),
+	resolveFriendshipAsync: (self: PlotManager, visitor: Player, ownerUserId: number) -> boolean?,
 	canPlayerEnterPlot: (
 		self: PlotManager,
 		visitor: Player,
@@ -76,12 +99,14 @@ export type PlotManager = {
 }
 
 local EJECTION_NOTIFY_COOLDOWN = 2.5
+local DEFAULT_FRIENDSHIP_CACHE_TTL_SECONDS = 120.0
 
 local function defaultFriendshipChecker(visitor: Player, ownerUserId: number): boolean
-	local ok, isFriend = pcall(function()
-		return visitor:IsFriendsWith(ownerUserId)
-	end)
-	return ok and isFriend == true
+	return visitor:IsFriendsWithAsync(ownerUserId)
+end
+
+local function makeFriendshipKey(visitorUserId: number, ownerUserId: number): string
+	return string.format("%d:%d", visitorUserId, ownerUserId)
 end
 
 local function teleportCharacterTo(
@@ -98,7 +123,7 @@ local function teleportCharacterTo(
 		hrp.AssemblyAngularVelocity = Vector3.zero
 	end
 	local targetCf =
-		CFrame.lookAt(Vector3.new(pos.x, pos.y, pos.z), Vector3.new(lookAt.x, pos.y, lookAt.z))
+		CFrame.lookAt(Vector3.new(pos.x, pos.y, pos.z), Vector3.new(lookAt.x, pos.y, pos.z))
 	character:PivotTo(targetCf)
 end
 
@@ -135,6 +160,11 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 	local opts: PlotControllerOptions = options or {}
 	local dataSvc = opts.dataService or DataService
 	local checkFriends: FriendshipChecker = opts.friendshipChecker or defaultFriendshipChecker
+	local clockFn: () -> number = opts.clock or os.clock
+	local cacheTtl = if type(opts.friendshipCacheTtlSeconds) == "number"
+			and opts.friendshipCacheTtlSeconds > 0
+		then opts.friendshipCacheTtlSeconds
+		else DEFAULT_FRIENDSHIP_CACHE_TTL_SECONDS
 	local shouldBuildWorld = if opts.buildWorld == nil then true else opts.buildWorld
 
 	local managerTrove = Trove.new()
@@ -165,7 +195,159 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 	end
 
 	local plotIdByUserId: { [number]: string } = {}
+	local claimingByUserId: { [number]: boolean } = {}
+	local claimingByPlotId: { [string]: boolean } = {}
 	local lastEjectionNoticeAt: { [number]: number } = {}
+
+	-- Server-side friendship result cache keyed by (visitorUserId, ownerUserId)
+	local friendshipCache: { [string]: FriendshipCacheEntry } = {}
+	local inFlightFriendLookups: { [string]: InFlightFriendshipLookup } = {}
+	local userCleanupEpoch: { [number]: number } = {}
+
+	local function sweepExpiredFriendships(now: number)
+		local expiredKeys: { string } = {}
+		for key, entry in friendshipCache do
+			if now >= entry.expiresAt then
+				table.insert(expiredKeys, key)
+			end
+		end
+		for _, key in expiredKeys do
+			friendshipCache[key] = nil
+		end
+	end
+
+	local function readCachedFriendshipInternal(
+		visitorUserId: number,
+		ownerUserId: number
+	): boolean?
+		if visitorUserId == ownerUserId then
+			return true
+		end
+		local key = makeFriendshipKey(visitorUserId, ownerUserId)
+		local entry = friendshipCache[key]
+		if entry == nil then
+			return nil
+		end
+		if clockFn() >= entry.expiresAt then
+			friendshipCache[key] = nil
+			return nil
+		end
+		return entry.isFriend
+	end
+
+	local function cleanupFriendshipCacheForUser(userId: number)
+		userCleanupEpoch[userId] = (userCleanupEpoch[userId] or 0) + 1
+
+		local keysToRemove: { string } = {}
+		for key, entry in friendshipCache do
+			if entry.visitorUserId == userId or entry.ownerUserId == userId then
+				table.insert(keysToRemove, key)
+			end
+		end
+		for _, key in keysToRemove do
+			friendshipCache[key] = nil
+		end
+
+		local inFlightKeysToCancel: { string } = {}
+		for key, lookup in inFlightFriendLookups do
+			if lookup.visitorUserId == userId or lookup.ownerUserId == userId then
+				table.insert(inFlightKeysToCancel, key)
+			end
+		end
+		for _, key in inFlightKeysToCancel do
+			local lookup = inFlightFriendLookups[key]
+			inFlightFriendLookups[key] = nil
+			if lookup ~= nil then
+				local waiters = table.clone(lookup.waiters)
+				table.clear(lookup.waiters)
+				for _, resumeWaiter in waiters do
+					resumeWaiter(nil)
+				end
+			end
+		end
+	end
+
+	local function startOrJoinFriendshipLookup(
+		visitor: Player,
+		ownerUserId: number
+	): (boolean, boolean?, InFlightFriendshipLookup?)
+		local visitorUserId = visitor.UserId
+		if visitorUserId == ownerUserId then
+			return true, true, nil
+		end
+
+		local cached = readCachedFriendshipInternal(visitorUserId, ownerUserId)
+		if cached ~= nil then
+			return true, cached, nil
+		end
+
+		if isShuttingDown or visitor.Parent ~= Players then
+			return true, nil, nil
+		end
+
+		local key = makeFriendshipKey(visitorUserId, ownerUserId)
+		local existingLookup = inFlightFriendLookups[key]
+		if existingLookup ~= nil then
+			return false, nil, existingLookup
+		end
+
+		local lookupRecord: InFlightFriendshipLookup = {
+			visitorUserId = visitorUserId,
+			ownerUserId = ownerUserId,
+			waiters = {},
+		}
+		inFlightFriendLookups[key] = lookupRecord
+
+		local startVisitorEpoch = userCleanupEpoch[visitorUserId] or 0
+		local startOwnerEpoch = userCleanupEpoch[ownerUserId] or 0
+		local completedSynchronously = false
+		local syncResult: boolean? = nil
+
+		task.spawn(function()
+			local ok, rawIsFriend = pcall(checkFriends, visitor, ownerUserId)
+			local resolved: boolean? = nil
+			if ok and type(rawIsFriend) == "boolean" then
+				resolved = rawIsFriend
+			end
+
+			if inFlightFriendLookups[key] == lookupRecord then
+				inFlightFriendLookups[key] = nil
+			end
+
+			local visitorStillValid = not isShuttingDown
+				and visitor.Parent == Players
+				and (userCleanupEpoch[visitorUserId] or 0) == startVisitorEpoch
+			local ownerStillValid = not isShuttingDown
+				and (userCleanupEpoch[ownerUserId] or 0) == startOwnerEpoch
+
+			if resolved ~= nil and visitorStillValid and ownerStillValid then
+				local now = clockFn()
+				sweepExpiredFriendships(now)
+				friendshipCache[key] = {
+					visitorUserId = visitorUserId,
+					ownerUserId = ownerUserId,
+					isFriend = resolved,
+					expiresAt = now + cacheTtl,
+				}
+			elseif not (visitorStillValid and ownerStillValid) then
+				resolved = nil
+			end
+
+			completedSynchronously = true
+			syncResult = resolved
+
+			local pendingWaiters = table.clone(lookupRecord.waiters)
+			table.clear(lookupRecord.waiters)
+			for _, resumeWaiter in pendingWaiters do
+				resumeWaiter(resolved)
+			end
+		end)
+
+		if completedSynchronously then
+			return true, syncResult, nil
+		end
+		return false, nil, lookupRecord
+	end
 
 	local function getAllStatesInternal(): { PlotTypes.PlotStateRecord }
 		local list: { PlotTypes.PlotStateRecord } = {}
@@ -196,6 +378,26 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 	manager.world = builtWorld
 	manager.PlotChanged = plotChangedSignal
 
+	local function warmOwnerAgainstActivePlayers(ownerUserId: number)
+		for _, otherPlayer in Players:GetPlayers() do
+			if otherPlayer.UserId ~= ownerUserId then
+				manager:warmFriendshipAsync(otherPlayer, ownerUserId)
+			end
+		end
+	end
+
+	local function warmVisitorAgainstFriendsOnlyOwners(visitor: Player)
+		for _, slot in orderedSlots do
+			if
+				slot.ownerUserId ~= nil
+				and slot.ownerUserId ~= visitor.UserId
+				and slot.accessMode == "FRIENDS_ONLY"
+			then
+				manager:warmFriendshipAsync(visitor, slot.ownerUserId)
+			end
+		end
+	end
+
 	function manager.getAssignedPlotId(_self: PlotManager, userId: number): string?
 		return plotIdByUserId[userId]
 	end
@@ -222,6 +424,56 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		}
 	end
 
+	function manager.getCachedFriendship(
+		_self: PlotManager,
+		visitorUserId: number,
+		ownerUserId: number
+	): boolean?
+		return readCachedFriendshipInternal(visitorUserId, ownerUserId)
+	end
+
+	function manager.getFriendshipCacheSize(_self: PlotManager): number
+		sweepExpiredFriendships(clockFn())
+		local count = 0
+		for _ in friendshipCache do
+			count += 1
+		end
+		return count
+	end
+
+	function manager.warmFriendshipAsync(_self: PlotManager, visitor: Player, ownerUserId: number)
+		startOrJoinFriendshipLookup(visitor, ownerUserId)
+	end
+
+	function manager.resolveFriendshipAsync(
+		_self: PlotManager,
+		visitor: Player,
+		ownerUserId: number
+	): boolean?
+		local doneSync, syncVal, inFlight = startOrJoinFriendshipLookup(visitor, ownerUserId)
+		if doneSync or inFlight == nil then
+			return syncVal
+		end
+
+		local callerThread = coroutine.running()
+		local delivered = false
+		local deliveredValue: boolean? = nil
+		table.insert(inFlight.waiters, function(val: boolean?)
+			delivered = true
+			deliveredValue = val
+			if coroutine.status(callerThread) == "suspended" then
+				task.spawn(callerThread, val)
+			end
+		end)
+
+		if not delivered then
+			return coroutine.yield()
+		end
+		return deliveredValue
+	end
+
+	-- Strictly synchronous and cache-only: never invokes async Roblox web APIs or yields.
+	-- Unknown (uncached or expired) friendship status always fails closed.
 	function manager.canPlayerEnterPlot(
 		_self: PlotManager,
 		visitor: Player,
@@ -246,7 +498,8 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		elseif slot.accessMode == "PRIVATE" then
 			return false, "private_plot"
 		elseif slot.accessMode == "FRIENDS_ONLY" then
-			if checkFriends(visitor, slot.ownerUserId) then
+			local cachedFriend = readCachedFriendshipInternal(visitor.UserId, slot.ownerUserId)
+			if cachedFriend == true then
 				return true, nil
 			end
 			return false, "friends_only"
@@ -255,12 +508,13 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		return false, "access_denied"
 	end
 
+	-- Strictly synchronous and cache-only per-frame boundary enforcement safe for Heartbeat.
 	function manager.enforcePlotBoundaries(self: PlotManager): number
 		if isShuttingDown then
 			return 0
 		end
 		local ejectedCount = 0
-		local now = os.clock()
+		local now = clockFn()
 
 		for _, player in Players:GetPlayers() do
 			local char = player.Character
@@ -316,7 +570,7 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		end
 
 		local userId = player.UserId
-		if plotIdByUserId[userId] ~= nil then
+		if plotIdByUserId[userId] ~= nil or claimingByUserId[userId] then
 			return { ok = false, err = "duplicate_claim" }
 		end
 
@@ -341,7 +595,10 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 			if explicitSlot == nil then
 				return { ok = false, err = "invalid_plot" }
 			end
-			if explicitSlot.ownerUserId ~= nil then
+			if
+				explicitSlot.ownerUserId ~= nil
+				or claimingByPlotId[explicitSlot.definition.plotId]
+			then
 				return { ok = false, err = "plot_occupied" }
 			end
 			chosenSlot = explicitSlot
@@ -349,13 +606,17 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 			-- Honor saved preferred plot index when unoccupied; otherwise pick lowest free slot
 			if savedPreferredIndex >= 1 then
 				local prefSlot = orderedSlots[savedPreferredIndex]
-				if prefSlot ~= nil and prefSlot.ownerUserId == nil then
+				if
+					prefSlot ~= nil
+					and prefSlot.ownerUserId == nil
+					and not claimingByPlotId[prefSlot.definition.plotId]
+				then
 					chosenSlot = prefSlot
 				end
 			end
 			if chosenSlot == nil then
 				for _, slot in orderedSlots do
-					if slot.ownerUserId == nil then
+					if slot.ownerUserId == nil and not claimingByPlotId[slot.definition.plotId] then
 						chosenSlot = slot
 						break
 					end
@@ -367,23 +628,60 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 			return { ok = false, err = "no_plots_available" }
 		end
 
+		local targetPlotId = chosenSlot.definition.plotId
+		local assignedIndex = chosenSlot.definition.index
+
+		claimingByUserId[userId] = true
+		claimingByPlotId[targetPlotId] = true
+
+		-- Verify persistence mutation succeeds BEFORE committing in-memory ownership state
+		local mutateResult = dataSvc.mutate(player, function(draft: any)
+			assert(type(draft.plotPreferences) == "table", "missing_plot_preferences")
+			draft.plotPreferences.preferredPlotIndex = assignedIndex
+			draft.plotPreferences.defaultAccessMode = savedAccessMode
+		end)
+
+		claimingByUserId[userId] = nil
+		claimingByPlotId[targetPlotId] = nil
+
+		if type(mutateResult) ~= "table" or mutateResult.ok ~= true then
+			local rawErr = if type(mutateResult) == "table"
+					and type(mutateResult.err) == "string"
+				then mutateResult.err
+				else "unknown_mutation_failure"
+			return {
+				ok = false,
+				err = "persistence_failed:" .. rawErr,
+			}
+		end
+
+		-- Re-verify server, player, and slot state before committing ownership
+		if isShuttingDown then
+			return { ok = false, err = "server_shutting_down" }
+		end
+		if player.Parent ~= Players then
+			return { ok = false, err = "player_not_in_server" }
+		end
+		if plotIdByUserId[userId] ~= nil then
+			return { ok = false, err = "duplicate_claim" }
+		end
+		if chosenSlot.ownerUserId ~= nil then
+			return { ok = false, err = "plot_occupied" }
+		end
+
 		local claimTrove = managerTrove:Extend()
 		chosenSlot.ownerUserId = userId
 		chosenSlot.ownerName = player.Name
 		chosenSlot.accessMode = savedAccessMode
 		chosenSlot.claimTrove = claimTrove
-		plotIdByUserId[userId] = chosenSlot.definition.plotId
-
-		-- Persist preferred plot index non-destructively in player's ProfileStore session
-		local assignedIndex = chosenSlot.definition.index
-		dataSvc.mutate(player, function(draft: any)
-			if type(draft.plotPreferences) == "table" then
-				draft.plotPreferences.preferredPlotIndex = assignedIndex
-				draft.plotPreferences.defaultAccessMode = savedAccessMode
-			end
-		end)
+		plotIdByUserId[userId] = targetPlotId
 
 		syncWorldAndBroadcast(chosenSlot)
+
+		-- Warm friendship cache outside Heartbeat if claimed with FRIENDS_ONLY preference
+		if chosenSlot.accessMode == "FRIENDS_ONLY" then
+			warmOwnerAgainstActivePlayers(userId)
+		end
 
 		-- If newly claimed plot is PRIVATE or FRIENDS_ONLY, sweep any unauthorized bystanders inside it
 		if chosenSlot.accessMode ~= "PUBLIC" then
@@ -403,8 +701,10 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 	end
 
 	function manager.releasePlotForUserId(_self: PlotManager, userId: number): boolean
-		local plotId = plotIdByUserId[userId]
+		cleanupFriendshipCacheForUser(userId)
 		lastEjectionNoticeAt[userId] = nil
+
+		local plotId = plotIdByUserId[userId]
 		if plotId == nil then
 			return false
 		end
@@ -467,15 +767,21 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		slot.accessMode = mode
 		syncWorldAndBroadcast(slot)
 
+		-- Pre-warm friendship cache outside Heartbeat when transitioning to FRIENDS_ONLY
+		if mode == "FRIENDS_ONLY" then
+			warmOwnerAgainstActivePlayers(player.UserId)
+		end
+
 		-- Immediately eject any visitors inside the plot who no longer qualify under the new mode
 		if mode ~= "PUBLIC" then
 			self:enforcePlotBoundaries()
 		end
 
+		local formattedMode = string.gsub(mode, "_", " ")
 		notifyPlayer(
 			player,
 			"permission_updated",
-			string.format("Plot access set to %s.", string.gsub(mode, "_", " "))
+			string.format("Plot access set to %s.", formattedMode)
 		)
 
 		return {
@@ -521,6 +827,20 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 			return { ok = false, err = "plot_unclaimed" }
 		end
 
+		-- Perform async friendship resolution outside Heartbeat before cache-only gate
+		if visitor.UserId ~= slot.ownerUserId and slot.accessMode == "FRIENDS_ONLY" then
+			self:resolveFriendshipAsync(visitor, slot.ownerUserId)
+			if isShuttingDown then
+				return { ok = false, err = "server_shutting_down" }
+			end
+			if visitor.Parent ~= Players then
+				return { ok = false, err = "player_not_in_server" }
+			end
+			if slot.ownerUserId == nil then
+				return { ok = false, err = "plot_unclaimed" }
+			end
+		end
+
 		local allowed, denyReason = self:canPlayerEnterPlot(visitor, destinationId)
 		if not allowed then
 			local reasonCode = denyReason or "access_denied"
@@ -559,6 +879,9 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		if isShuttingDown or player.Parent ~= Players then
 			return
 		end
+		-- Pre-warm friendship entries against any active FRIENDS_ONLY plot owners outside Heartbeat
+		warmVisitorAgainstFriendsOnlyOwners(player)
+
 		-- Safely skip plot assignment if DataService rejected or failed to load the player's profile
 		if not dataSvc.isLoaded(player) then
 			return
@@ -567,6 +890,7 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 	end
 
 	function manager.onPlayerRemoving(self: PlotManager, player: Player)
+		cleanupFriendshipCacheForUser(player.UserId)
 		self:releasePlotForUserId(player.UserId)
 	end
 
@@ -584,6 +908,16 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 			self:releasePlotForUserId(userId)
 		end
 
+		table.clear(friendshipCache)
+		for key, lookup in inFlightFriendLookups do
+			inFlightFriendLookups[key] = nil
+			local waiters = table.clone(lookup.waiters)
+			table.clear(lookup.waiters)
+			for _, resumeWaiter in waiters do
+				resumeWaiter(nil)
+			end
+		end
+
 		managerTrove:Clean()
 	end
 
@@ -594,7 +928,8 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		end)
 	end
 
-	-- Continuous server-side 3D boundary guard against walk-in / CFrame entry into restricted plots
+	-- Continuous server-side 3D boundary guard against walk-in / CFrame entry into restricted plots.
+	-- Strictly synchronous & cache-only: never invokes or yields on async friendship APIs.
 	managerTrove:Connect(RunService.Heartbeat, function()
 		manager:enforcePlotBoundaries()
 	end)
