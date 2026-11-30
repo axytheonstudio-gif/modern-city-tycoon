@@ -292,7 +292,10 @@ function BuildingModels.create(id: string, ghost: boolean): Model
 		part.Transparency = if ghost then 0.55 else 0
 		part.Parent = model
 	end
-	local ok, err = pcall(build, add, def.width * 4, def.depth * 4)
+	local ok, err = pcall(function(): any
+		build(add, def.width * 4, def.depth * 4)
+		return nil
+	end)
 	if not ok then
 		model:Destroy()
 		error(err)

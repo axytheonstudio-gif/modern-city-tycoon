@@ -36,7 +36,7 @@ function BuildingTransactions.create(options: Options): any
 	local renderer = options.renderer
 	local sessions: { [Player]: Session } = {}
 	local busy: { [Player]: boolean } = {}
-	local epochs: { [Player]: number } = setmetatable({}, { __mode = "k" })
+	local epochs: { [Player]: number } = setmetatable({}, { __mode = "k" }) :: any
 	local coordinator = {}
 
 	local function owns(player: Player, plotId: string): boolean

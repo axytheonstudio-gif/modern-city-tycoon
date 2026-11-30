@@ -96,9 +96,14 @@ jobs:
           status=$?
           printf '%s\n' "$output"
           if [ "$status" -ne 0 ]; then
-            output=${output//'%'/'%25'}
-            output=${output//$'\r'/'%0D'}
-            output=${output//$'\n'/'%0A'}
-            echo "::warning::$output"
+            for i in {1..8}; do
+              [ -n "$output" ] || break
+              chunk=${output:0:2500}
+              output=${output:2500}
+              chunk=${chunk//'%'/'%25'}
+              chunk=${chunk//$'\r'/'%0D'}
+              chunk=${chunk//$'\n'/'%0A'}
+              echo "::warning::Part $i: $chunk"
+            done
           fi
           exit "$status"

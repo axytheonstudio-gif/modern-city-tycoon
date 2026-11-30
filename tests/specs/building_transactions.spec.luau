@@ -65,6 +65,10 @@ return function(dm, describe, expect)
 			DataService.mutate(alice, function(draft)
 				draft.wallet.cash = 789
 				draft.progression.level = 7
+				draft.progression.unlockedBlueprints.urban_workshop = true
+				draft.garage.ownedVehicles.sedan = { vehicleId = "sedan", acquiredAt = 123 }
+				draft.plotPreferences.defaultAccessMode = "PRIVATE"
+				draft.plotPreferences.preferredPlotIndex = 4
 				draft.settings.musicMuted = true
 				draft.processedReceipts = { "receipt_1" }
 			end)
@@ -87,6 +91,8 @@ return function(dm, describe, expect)
 			manager:stop(bob)
 			DataService:OnPlayerRemoving(alice)
 			DataService:OnPlayerRemoving(bob)
+			local saved = dm.dataStores.MCT_PlayerProfiles_v1.Player_7101.Data.Data
+			expect.equal(saved.processedReceipts[1], "receipt_1")
 			alice:Destroy()
 			bob:Destroy()
 
@@ -97,6 +103,10 @@ return function(dm, describe, expect)
 			local snapshot = DataService.getSnapshot(again)
 			expect.equal(snapshot.wallet.cash, 789)
 			expect.equal(snapshot.progression.level, 7)
+			expect.truthy(snapshot.progression.unlockedBlueprints.urban_workshop)
+			expect.equal(snapshot.garage.ownedVehicles.sedan.vehicleId, "sedan")
+			expect.equal(snapshot.plotPreferences.defaultAccessMode, "PRIVATE")
+			expect.equal(snapshot.plotPreferences.preferredPlotIndex, 4)
 			expect.truthy(snapshot.settings.musicMuted)
 			expect.equal(#snapshot.cityLayout.pieces, 1)
 			expect.equal(snapshot.cityLayout.pieces[1].uid, 2)
