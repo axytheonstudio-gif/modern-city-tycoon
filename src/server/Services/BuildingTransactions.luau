@@ -718,8 +718,10 @@ function BuildingTransactions.create(options: Options): any
 				end
 			end
 		elseif operation.kind == "place" then
-			if committed ~= nil then
-				session.models[committed.uid] = session.models[committed.uid] or stagedModel
+			-- Reusing an existing model already satisfied the reinsert; otherwise the
+			-- staged replacement becomes the session model for this uid.
+			if committed ~= nil and session.models[committed.uid] == nil then
+				session.models[committed.uid] = stagedModel
 			end
 		else
 			local model = session.models[operation.uid]
