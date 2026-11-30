@@ -1068,6 +1068,27 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 		local callerSrc = tostring(rawget(callerNode, "__sourcePath") or "")
 		local isInit = string.match(callerSrc, "/init%.luau?$") ~= nil
 			or string.match(callerSrc, "^init%.luau?$") ~= nil
+		if string.sub(relPath, 1, 6) == "@self/" then
+			-- Wally package self-reference: resolve against the package root itself.
+			local curr = callerNode
+			for seg in string.gmatch(string.sub(relPath, 7), "[^/]+") do
+				assert(curr ~= nil, "Package self require missing segment: " .. seg)
+				curr = curr:FindFirstChild(seg)
+			end
+			assert(curr ~= nil, "Unresolved package self require: " .. relPath)
+			return curr
+		end
+		if string.sub(relPath, 1, 1) ~= "." then
+			-- Absolute fixture paths resolve from the nearest service root.
+			local root = callerNode
+			while root.Parent ~= nil and root.Parent.Parent ~= nil do
+				root = root.Parent
+			end
+			local first = string.match(relPath, "^[^/]+")
+			local found = root ~= nil and root:FindFirstChild(first)
+			assert(found ~= nil, "Absolute require missing root segment: " .. relPath)
+			return found
+		end
 		local curr = if isInit then callerNode else callerNode.Parent
 		for seg in string.gmatch(relPath, "[^/]+") do
 			if seg == "." then
@@ -1131,11 +1152,25 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 			}, { __index = debug }),
 			Random = { new = makeRng },
 			warn = function(...: any) end,
-		}, { __index = _G })
+		}, {
+			-- Deliberate fallback for globals written by the host harness (e.g. the
+			-- cross-runner `Interop` bridge) in environments that cannot supply a
+			-- per-chunk env. Production modules never rely on globals.
+			__index = _G,
+		})
 
-		local chunk = compileFn(src, "@" .. srcPath, env)
-		local result = chunk()
+		local compileOk, chunk = pcall(compileFn, src, "@" .. srcPath, env)
+		if not compileOk then
+			loadingModules[moduleNode] = nil
+			error(chunk, 0)
+		end
+		local ok, result = pcall(chunk)
+		-- Always release the in-flight marker: a module that failed to load must be
+		-- retryable, and must never be reported as a circular require.
 		loadingModules[moduleNode] = nil
+		if not ok then
+			error(result, 0)
+		end
 		loadedModules[moduleNode] = result
 		return result
 	end

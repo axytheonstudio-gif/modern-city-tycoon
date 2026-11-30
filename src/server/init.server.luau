@@ -14,7 +14,7 @@ local ServerNet = require(script.Net.ServerNet)
 local ServiceRegistry = require(script.Core.ServiceRegistry)
 local VehiclePhysicsGuard = require(script.Security.VehiclePhysicsGuard)
 
-local PROTOCOL_VERSION = "0.3.0-phase2"
+local PROTOCOL_VERSION = "0.4.0-phase2.1"
 
 -- 1. Provision validated RemoteEvents & RemoteFunctions before services start.
 ServerNet.init()
@@ -85,6 +85,21 @@ ServerNet.onFunction(
 
 ServerNet.onFunction("RemoveBuilding", function(player: Player, uid: number)
 	return BuildingService.getLiveManager():remove(player, uid)
+end)
+
+ServerNet.onFunction(
+	"MoveBuilding",
+	function(player: Player, uid: number, x: number, z: number, r: number)
+		return BuildingService.getLiveManager():move(player, uid, x, z, r)
+	end
+)
+
+ServerNet.onFunction("UndoBuildingAction", function(player: Player, sequence: number)
+	return BuildingService.getLiveManager():undo(player, sequence)
+end)
+
+ServerNet.onFunction("RedoBuildingAction", function(player: Player, sequence: number)
+	return BuildingService.getLiveManager():redo(player, sequence)
 end)
 
 DataService.ProfileLoaded:Connect(function(player: Player, snapshot: any)

@@ -4,12 +4,16 @@
 -- changes are coordinated within one non-yielding DataService.mutate invocation.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
+local BuildHistory = require(Shared.Buildings.BuildHistory)
 local Catalog = require(Shared.Buildings.BlueprintCatalog)
+local MovePlan = require(Shared.Buildings.MovePlan)
 local PlacementPlan = require(Shared.Buildings.PlacementPlan)
 
 export type PreparedModel = {
 	attach: (self: PreparedModel) -> (),
 	destroy: (self: PreparedModel) -> (),
+	-- Optional: relocate an already-attached model in place. Never yields.
+	move: ((self: PreparedModel, record: any) -> ())?,
 }
 export type Renderer = {
 	prepare: (self: Renderer, plotId: string, record: any) -> PreparedModel,
@@ -27,6 +31,7 @@ export type Options = {
 type Session = {
 	plotId: string,
 	models: { [number]: PreparedModel },
+	history: BuildHistory.History,
 }
 
 local BuildingTransactions = {}
@@ -162,7 +167,11 @@ function BuildingTransactions.create(options: Options): any
 			if (epochs[player] or 0) ~= epoch or not owns(player, plotId) then
 				error("session_changed")
 			end
-			sessions[player] = { plotId = plotId, models = models }
+			sessions[player] = {
+				plotId = plotId,
+				models = models,
+				history = BuildHistory.create(),
+			}
 			failures[player] = nil
 			return { ok = true }
 		end)
@@ -222,6 +231,9 @@ function BuildingTransactions.create(options: Options): any
 				plotId = session.plotId,
 				cityLayout = snapshot.cityLayout,
 				unlockedBlueprints = snapshot.progression.unlockedBlueprints,
+				-- Server-owned history state. The client renders these counts and
+				-- echoes `sequence` back, but never decides what an undo targets.
+				history = BuildHistory.describe(session.history),
 			},
 		}
 	end
@@ -291,8 +303,17 @@ function BuildingTransactions.create(options: Options): any
 			}
 		end
 		session.models[record.uid] = model
+		BuildHistory.record(session.history, {
+			kind = "place",
+			uid = record.uid,
+			id = record.id,
+			tier = record.tier,
+			x = record.x,
+			z = record.z,
+			r = record.r,
+		})
 		busy[player] = nil
-		return { ok = true, value = record }
+		return { ok = true, value = record, history = BuildHistory.describe(session.history) }
 	end
 
 	function coordinator.remove(_self: any, player: Player, uid: any): any
@@ -321,6 +342,7 @@ function BuildingTransactions.create(options: Options): any
 		end
 		busy[player] = true
 		local domainErr: string? = nil
+		local removed: any = nil
 		local callOk, result = pcall(function()
 			return data.mutate(player, function(draft: any)
 				if sessions[player] ~= session or not owns(player, session.plotId) then
@@ -329,6 +351,8 @@ function BuildingTransactions.create(options: Options): any
 				end
 				for index, piece in draft.cityLayout.pieces do
 					if piece.uid == uid then
+						-- Capture before removal so undo restores the exact original record.
+						removed = { id = piece.id, x = piece.x, z = piece.z, r = piece.r, tier = piece.tier }
 						table.remove(draft.cityLayout.pieces, index)
 						return
 					end
@@ -348,10 +372,416 @@ function BuildingTransactions.create(options: Options): any
 		end
 		busy[player] = nil
 		if not cleaned then
-			-- The profile removal committed, but the world cleanup did not.
+			-- The profile removal committed, but the world cleanup did not. History is
+			-- deliberately not advanced because the world and profile disagree.
 			return { ok = false, err = "restore_cleanup_failed" }
 		end
-		return { ok = true }
+		if removed ~= nil then
+			BuildHistory.record(session.history, {
+				kind = "remove",
+				uid = uid,
+				id = removed.id,
+				tier = removed.tier,
+				x = removed.x,
+				z = removed.z,
+				r = removed.r,
+			})
+		end
+		return { ok = true, history = BuildHistory.describe(session.history) }
+	end
+
+	-- Shared guard for every mutating entry point. Returns the live session or an
+	-- error string; never trusts client state about which plot is owned.
+	local function acquire(player: Player): (Session?, string?)
+		if busy[player] then
+			return nil, "busy"
+		end
+		local session = sessions[player]
+		if session == nil or not owns(player, session.plotId) then
+			return nil, "no_owned_plot"
+		end
+		if quarantinedPlots[session.plotId] then
+			return nil, "restore_cleanup_failed"
+		end
+		if data.getSnapshot(player) == nil then
+			return nil, "profile_not_loaded"
+		end
+		return session, nil
+	end
+
+	-- Returns the session model for `record`, building it when the earlier model was
+	-- already destroyed. The second result reports whether this call created it, so a
+	-- failed mutation can drop only what it staged.
+	local function ensureModel(session: Session, record: any): (PreparedModel?, boolean, string?)
+		local existing = session.models[record.uid]
+		if existing ~= nil then
+			return existing, false, nil
+		end
+		local prepareOk, prepared = pcall(function()
+			return renderer:prepare(session.plotId, record)
+		end)
+		if not prepareOk or prepared == nil then
+			return nil, false, "render_failed"
+		end
+		session.models[record.uid] = prepared
+		return prepared, true, nil
+	end
+
+	-- Relocates an owned building. Ownership, the record identity, the footprint and
+	-- occupancy are all re-derived server-side inside the profile mutation.
+	function coordinator.move(
+		_self: any,
+		player: Player,
+		uid: any,
+		x: any,
+		z: any,
+		r: any
+	): any
+		local session, guardErr = acquire(player)
+		if session == nil then
+			return { ok = false, err = guardErr }
+		end
+		local snapshot = data.getSnapshot(player)
+		local record, why = MovePlan.plan(snapshot, uid, x, z, r)
+		if record == nil then
+			return { ok = false, err = why }
+		end
+		local definition = Catalog.get(record.id)
+		if options.economyEnabled or definition == nil or definition.cost ~= nil then
+			return { ok = false, err = "economy_unavailable" }
+		end
+		local model = session.models[uid]
+		busy[player] = true
+		local domainErr: string? = nil
+		local previous: any = nil
+		local callOk, result = pcall(function()
+			return data.mutate(player, function(draft: any)
+				if sessions[player] ~= session or not owns(player, session.plotId) then
+					domainErr = "ownership_changed"
+					error(domainErr)
+				end
+				local fresh, freshErr = MovePlan.plan(draft, uid, x, z, r)
+				if fresh == nil then
+					domainErr = freshErr or "layout_changed"
+					error(domainErr)
+				end
+				for index, piece in draft.cityLayout.pieces do
+					if piece.uid == uid then
+						previous = { x = piece.x, z = piece.z, r = piece.r }
+						draft.cityLayout.pieces[index] = fresh
+						break
+					end
+				end
+				if previous == nil then
+					domainErr = "not_found"
+					error(domainErr)
+				end
+				-- The rendered model is relocated only after the profile commits; moving
+				-- it here would leave the world out of step if this mutation failed.
+				if sessions[player] ~= session or not owns(player, session.plotId) then
+					domainErr = "ownership_changed"
+					error(domainErr)
+				end
+			end)
+		end)
+		busy[player] = nil
+		if not callOk or type(result) ~= "table" or result.ok ~= true then
+			return { ok = false, err = domainErr or "mutation_failed" }
+		end
+		if model ~= nil and model.move ~= nil then
+			local moveOk = pcall(function()
+				model:move(record)
+			end)
+			if not moveOk then
+				-- Profile committed but the world could not follow: quarantine rather than
+				-- keep rendering a building in the wrong place.
+				quarantinedPlots[session.plotId] = true
+				return { ok = false, err = "restore_cleanup_failed" }
+			end
+		end
+		BuildHistory.record(session.history, {
+			kind = "move",
+			uid = uid,
+			id = record.id,
+			tier = record.tier,
+			fromX = previous.x,
+			fromZ = previous.z,
+			fromR = previous.r,
+			x = record.x,
+			z = record.z,
+			r = record.r,
+		})
+		return { ok = true, value = record, history = BuildHistory.describe(session.history) }
+	end
+
+	-- Applies an already-validated operation. All world-model work is staged BEFORE the
+	-- profile mutation and rolled back if the mutation fails, so a failed undo/redo can
+	-- never leave the rendered city out of step with the saved city.
+	local function applyHistoryOperation(
+		player: Player,
+		session: Session,
+		operation: BuildHistory.Operation
+	): (boolean, string?)
+		-- Staged model work, undone by `rollback` if the profile does not commit.
+		local stagedModel: PreparedModel? = nil
+		local stagedAttached = false
+		local stagedDetached = false
+		local detachFallback = false
+
+		local function rollback()
+			if stagedModel == nil then
+				return true
+			end
+			if stagedAttached then
+				return destroyModel(stagedModel)
+			end
+			if stagedDetached then
+				-- Re-attach the model that was detached for a reversible removal.
+				local reattached = pcall(function()
+					stagedModel:attach()
+				end)
+				if reattached then
+					return true
+				end
+				return destroyModel(stagedModel)
+			end
+			return true
+		end
+
+		if operation.kind == "place" then
+			local record = {
+				uid = operation.uid,
+				id = operation.id,
+				x = operation.x,
+				z = operation.z,
+				r = operation.r,
+				tier = operation.tier,
+			}
+			local model, created, modelErr = ensureModel(session, record)
+			if model == nil then
+				return false, modelErr or "render_failed"
+			end
+			if created then
+				stagedModel = model
+				local attachOk = pcall(function()
+					model:attach()
+				end)
+				if not attachOk then
+					destroyModel(model)
+					session.models[record.uid] = nil
+					return false, "render_failed"
+				end
+				stagedAttached = true
+			else
+				local attachOk = pcall(function()
+					model:attach()
+				end)
+				if not attachOk then
+					return false, "render_failed"
+				end
+				stagedModel = model
+				stagedAttached = true
+			end
+			if session.models[record.uid] == nil then
+				session.models[record.uid] = model
+			end
+		elseif operation.kind == "remove" then
+			local model = session.models[operation.uid]
+			if model ~= nil then
+				stagedModel = model
+				if model.detach ~= nil then
+					local ok = pcall(function()
+						model:detach()
+					end)
+					if not ok then
+						return false, "render_failed"
+					end
+					stagedDetached = true
+				else
+					-- No reversible detach available: destroy after the commit instead.
+					detachFallback = true
+					stagedModel = nil
+				end
+			end
+		else
+			-- A relocation needs no staging: the record is revalidated from the draft and
+			-- the existing model is moved only after the profile commits.
+			if session.models[operation.uid] == nil then
+				local reference =
+					MovePlan.plan(data.getSnapshot(player), operation.uid, operation.x, operation.z, operation.r)
+				if reference == nil then
+					return false, "layout_changed"
+				end
+			end
+		end
+
+		local domainErr: string? = nil
+		local committed: any = nil
+		local callOk, result = pcall(function()
+			return data.mutate(player, function(draft: any)
+				if sessions[player] ~= session or not owns(player, session.plotId) then
+					domainErr = "ownership_changed"
+					error(domainErr)
+				end
+				if operation.kind == "remove" then
+					for index, piece in draft.cityLayout.pieces do
+						if piece.uid == operation.uid then
+							table.remove(draft.cityLayout.pieces, index)
+							return
+						end
+					end
+					domainErr = "not_found"
+					error(domainErr)
+				elseif operation.kind == "place" then
+					local record = {
+						uid = operation.uid,
+						id = operation.id,
+						x = operation.x,
+						z = operation.z,
+						r = operation.r,
+						tier = operation.tier,
+					}
+					local layout, layoutErr = PlacementPlan.buildLayout(draft.cityLayout.pieces)
+					if layout == nil then
+						domainErr = layoutErr
+						error(domainErr)
+					end
+					local placed = layout:placeWithUid(
+						record.uid,
+						record.id :: string,
+						record.x :: number,
+						record.z :: number,
+						record.r :: number
+					)
+					if placed == nil then
+						domainErr = "layout_changed"
+						error(domainErr)
+					end
+					if draft.cityLayout.nextUid <= record.uid then
+						draft.cityLayout.nextUid = record.uid + 1
+					end
+					table.insert(draft.cityLayout.pieces, record)
+					committed = record
+				else
+					local fresh, freshErr =
+						MovePlan.plan(draft, operation.uid, operation.x, operation.z, operation.r)
+					if fresh == nil then
+						domainErr = freshErr or "layout_changed"
+						error(domainErr)
+					end
+					local found = false
+					for index, piece in draft.cityLayout.pieces do
+						if piece.uid == operation.uid then
+							draft.cityLayout.pieces[index] = fresh
+							found = true
+							break
+						end
+					end
+					if not found then
+						domainErr = "not_found"
+						error(domainErr)
+					end
+					committed = fresh
+				end
+				if sessions[player] ~= session or not owns(player, session.plotId) then
+					domainErr = "ownership_changed"
+					error(domainErr)
+				end
+			end)
+		end)
+
+		if not callOk or type(result) ~= "table" or result.ok ~= true then
+			if not rollback() and session.plotId ~= nil then
+				quarantinedPlots[session.plotId] = true
+				return false, "restore_cleanup_failed"
+			end
+			return false, domainErr or "mutation_failed"
+		end
+
+		-- Committed: finish the world side.
+		if operation.kind == "remove" then
+			if detachFallback and stagedModel == nil then
+				local model = session.models[operation.uid]
+				session.models[operation.uid] = nil
+				if model ~= nil and not destroyModel(model) then
+					quarantinedPlots[session.plotId] = true
+					return false, "restore_cleanup_failed"
+				end
+			end
+		elseif operation.kind == "place" then
+			if committed ~= nil then
+				session.models[committed.uid] = session.models[committed.uid] or stagedModel
+			end
+		else
+			local model = session.models[operation.uid]
+			if model ~= nil and model.move ~= nil and committed ~= nil then
+				local moveOk = pcall(function()
+					model:move(committed)
+				end)
+				if not moveOk then
+					-- The profile already changed; the plot is quarantined rather than left
+					-- rendering a building in the wrong place.
+					quarantinedPlots[session.plotId] = true
+					return false, "restore_cleanup_failed"
+				end
+			end
+		end
+		return true, nil
+	end
+
+	-- `expectedSequence` is the last sequence the client observed. A stale value is
+	-- refused so two rapid presses cannot undo more than the player saw.
+	function coordinator.undo(_self: any, player: Player, expectedSequence: any): any
+		local session, guardErr = acquire(player)
+		if session == nil then
+			return { ok = false, err = guardErr }
+		end
+		if type(expectedSequence) ~= "number" or expectedSequence ~= session.history.sequence then
+			return { ok = false, err = "history_changed" }
+		end
+		local operation = BuildHistory.peekUndo(session.history)
+		if operation == nil then
+			return { ok = false, err = "nothing_to_undo" }
+		end
+		busy[player] = true
+		local ok, err = applyHistoryOperation(player, session, BuildHistory.inverse(operation))
+		busy[player] = nil
+		if not ok then
+			return { ok = false, err = err }
+		end
+		BuildHistory.commitUndo(session.history)
+		return {
+			ok = true,
+			value = { kind = operation.kind, uid = operation.uid },
+			history = BuildHistory.describe(session.history),
+		}
+	end
+
+	function coordinator.redo(_self: any, player: Player, expectedSequence: any): any
+		local session, guardErr = acquire(player)
+		if session == nil then
+			return { ok = false, err = guardErr }
+		end
+		if type(expectedSequence) ~= "number" or expectedSequence ~= session.history.sequence then
+			return { ok = false, err = "history_changed" }
+		end
+		local operation = BuildHistory.peekRedo(session.history)
+		if operation == nil then
+			return { ok = false, err = "nothing_to_redo" }
+		end
+		busy[player] = true
+		-- Re-doing an operation means applying it again, not its inverse.
+		local ok, err = applyHistoryOperation(player, session, operation)
+		busy[player] = nil
+		if not ok then
+			return { ok = false, err = err }
+		end
+		BuildHistory.commitRedo(session.history)
+		return {
+			ok = true,
+			value = { kind = operation.kind, uid = operation.uid },
+			history = BuildHistory.describe(session.history),
+		}
 	end
 
 	return coordinator

@@ -1,12 +1,12 @@
 --!nonstrict
 return function(dm, describe, expect)
 	describe("Bootstrap protocol compatibility", function(it)
-		it("uses matching Phase 2 versions with the existing validated status handshake", function()
+		it("uses matching Phase 2.1 versions with the existing validated status handshake", function()
 			local serverSource = dm.readSource("src/server/init.server.luau")
 			local clientSource = dm.readSource("src/client/init.client.luau")
 			local serverVersion = string.match(serverSource, 'local PROTOCOL_VERSION = "([^"]+)"')
 			local clientVersion = string.match(clientSource, 'local PROTOCOL_VERSION = "([^"]+)"')
-			expect.equal(serverVersion, "0.3.0-phase2")
+			expect.equal(serverVersion, "0.4.0-phase2.1")
 			expect.equal(clientVersion, serverVersion)
 			expect.truthy(
 				string.find(
