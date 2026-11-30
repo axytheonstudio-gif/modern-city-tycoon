@@ -99,7 +99,7 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 	local categoryKeys = { "Residential", "Commercial", "Industrial", "Decorations", "Placed" }
 	local tabButtons: { TextButton } = {}
 	for i, name in categories do
-		local tab = button(tabs, name, UDim2.new(0.2, -3, 1, 0), UDim2.new((i - 1) * 0.2, 0, 0, 0))
+		local tab = button(tabs, name, UDim2.new(0.2, -3, 1, 0), UDim2.fromScale((i - 1) * 0.2, 0))
 		tab.TextSize = 10
 		table.insert(tabButtons, tab)
 	end
@@ -146,7 +146,7 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 	local confirm = button(toolbar, "PLACE", UDim2.new(0.28, -4, 0, 48), UDim2.new(0.39, 0, 0, 38))
 	confirm.BackgroundColor3 = palette.AccentEmerald
 	local cancel = button(toolbar, "CANCEL", UDim2.new(0.31, -4, 0, 48), UDim2.new(0.68, 0, 0, 38))
-	local toast = label(gui, "", UDim2.new(0, 360, 0, 40), UDim2.new(0.5, -180, 0, 8))
+	local toast = label(gui, "", UDim2.fromOffset(360, 40), UDim2.new(0.5, -180, 0, 8))
 	toast.BackgroundColor3 = palette.SurfacePrimary
 	toast.BackgroundTransparency = 0.1
 	toast.TextXAlignment = Enum.TextXAlignment.Center
