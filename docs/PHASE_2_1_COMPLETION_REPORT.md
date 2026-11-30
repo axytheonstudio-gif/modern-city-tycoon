@@ -91,6 +91,7 @@ Each row below is the run for **that exact commit**, not a later or earlier head
 | `e0f4e31` | History eviction cleanup and 48 px mobile controls | superseded by `454cbe7` before it went green |
 | `967093d` | Selene corrections for the eviction pass | superseded by `454cbe7` before it went green |
 | `454cbe7` | Eviction pass complete (`luau-lsp` narrowing in `trim`) | run [46445997571](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46445997571) — all gates pass |
+| `5c1f8a3` | Report records this pass | run [46446213281](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46446213281) — all gates pass |
 
 Intermediate runs earlier on this branch (`46361479490` for the Selene finding and `46363775543` for the `luau-lsp` narrowing fixes) were each on an earlier head, not on `86385d3`, and are not evidence for this tree.
 
