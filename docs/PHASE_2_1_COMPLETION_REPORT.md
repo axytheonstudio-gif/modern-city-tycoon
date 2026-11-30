@@ -72,7 +72,7 @@ No schema change was required: `cityLayout.pieces`, `nextUid` and `progression.u
 
 ## Automated verification
 
-* Real Luau VM suite (Luau v739 via `@luau-rs/luau`): **99 passed, 0 failed** — up from 49 in Phase 2, 82 before the correctness review and 90 before the eviction cleanup. All Phase 2 specs still pass.
+* Real Luau VM suite (Luau v739 via `@luau-rs/luau`): **100 passed, 0 failed** — up from 49 in Phase 2, 82 before the correctness review, 90 before the eviction cleanup and 99 before the redo-overflow correction. All Phase 2 specs still pass.
 * New coverage: relocation planning (self-overlap, single-cell shifts, rotation in place, unlock, bounds, unknown uid, no caller mutation, agreement with Paddock `Layout.move`); bounded history (bounds, inverses, branch discard, peek/commit separation); information view-model (rotated footprint, malformed records, ordering); and transactional integration (move, rejected overlap, foreign uid, undo/redo of place and remove, symmetric move round-trip, stale sequence, empty stacks, required live session, failed-mutation rollback, retry after failure).
 * `python3 tools/verify_foundation.py` passes, including a new guard that keeps the optional local VM tooling out of `wally.toml`, `rokit.toml` and any addressed module source.
 * CI runs the pinned Lune/StyLua/Selene/Rojo/luau-lsp toolchain unchanged; `.github/workflows/ci.yml` is byte-identical to the Phase 2 baseline.
@@ -92,6 +92,8 @@ Each row below is the run for **that exact commit**, not a later or earlier head
 | `967093d` | Selene corrections for the eviction pass | superseded by `454cbe7` before it went green |
 | `454cbe7` | Eviction pass complete (`luau-lsp` narrowing in `trim`) | run [46445997571](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46445997571) — all gates pass |
 | `5c1f8a3` | Report records this pass | run [46446213281](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46446213281) — all gates pass |
+| `971ce72` | Report records the documentation commit's run | run [46446361840](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46446361840) — all gates pass |
+| `61a9eb4` | Redo-overflow test replaced with reachable scenarios | run [46448392740](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46448392740) — all gates pass |
 
 Intermediate runs earlier on this branch (`46361479490` for the Selene finding and `46363775543` for the `luau-lsp` narrowing fixes) were each on an earlier head, not on `86385d3`, and are not evidence for this tree.
 
@@ -176,12 +178,13 @@ The owned-building card created `MOVE`, `INFO` and `REMOVE` at 34 px, below the 
 
 ### Regression coverage
 
-**99 passed, 0 failed** (90 before this pass). Every new spec asserts model lifecycle — live and destroyed instance counts compared against the saved layout — not merely stack depth.
+**100 passed, 0 failed** (90 before this pass, 99 before the redo-overflow correction). Every spec asserts model lifecycle — live and destroyed instance counts compared against the saved layout — not merely stack depth.
 
 | Reviewed requirement | Test |
 | --- | --- |
 | Undo of a placement, then a new action clears redo and cleans the orphaned model | *cleans the orphaned model when a new action clears the redo branch* |
-| Redo-stack depth eviction cleans detached models | *evicts detached models when the redo stack exceeds its bound* |
+| Redo branch discarded by a new action (**see below**) | *keeps redo within its bound and releases the branch a new action discards* |
+| A full redo stack restores under the original uids | *restores a full redo stack under the original uids without new models* |
 | Undo-stack eviction cleans a removed building's model | *evicts a removed building's model when the undo stack exceeds its bound* |
 | Active attached buildings survive eviction | *keeps attached buildings alive across history eviction* |
 | No stale references after repeated cycles | *leaves no stale model references after repeated place/undo/new-action cycles* |
@@ -191,6 +194,26 @@ The owned-building card created `MOVE`, `INFO` and `REMOVE` at 34 px, below the 
 | 48 px controls, no overlap, still functional | *sizes owned-building controls to the minimum touch target* |
 
 Each new spec was executed against the pre-fix code first: reverting the cleanup made five of them fail, and reverting the touch target made the dimension spec fail. None of them passes vacuously.
+
+### Correction: the redo-overflow test asserted an unreachable branch
+
+A final review found that the spec previously named *"evicts detached models when the redo stack exceeds its bound"* performed only four placements and four undos against a bound of 16. `trim()` therefore never ran, and the redo-overflow release path was never exercised. The test asserted a branch that does not fire.
+
+Investigating the fix showed the branch is **not merely untested but unreachable through the coordinator**:
+
+* `BuildHistory.record()` trims the undo stack to `MAX_DEPTH`, so at most 16 operations are ever undoable and at most 16 can ever become redo entries.
+* `commitUndo()` inserts the entry at the tail of the redo stack *before* trimming, so its `trim()` can only fire on a stack that is already over the bound.
+
+Measured through the real coordinator: 16 placements followed by 16 undos leaves the redo stack at exactly 16, and `commitUndo` reports **zero** discards on all 16 steps. The originally specified scenario — place 17, undo 17 — cannot run at all: the 17th placement evicts the oldest *undo* entry at record time, so the seventeenth undo stops with `nothing_to_undo` while one building remains saved and attached.
+
+The `trim()` inside `commitUndo` is retained as defensive code for a stack that can only exceed the bound if something outside the current API produces one. It is documented as latent rather than described as a covered overflow path.
+
+**What replaced it.** Two specs, driven entirely by coordinator calls with no history-array manipulation:
+
+1. *keeps redo within its bound and releases the branch a new action discards* — places 16 buildings on a non-overlapping lattice, undoes all 16 echoing the latest sequence each time, asserts redo sits exactly at the bound and never above it, checks all 16 models are alive and detached with nothing attached while the plot is empty, then performs a new action and proves the whole branch was released: live models fall to 1, every discarded uid is gone, and the new building prepared its own instance.
+2. *restores a full redo stack under the original uids without new models* — redoes all 16 and verifies original uid, original cell, blueprint identity, and that no replacement instances were prepared.
+
+**Non-vacuity.** Disabling the release integration makes spec 1 fail with `expected 1, got 17` (16 leaked models). Breaking redo's re-attach makes spec 2 fail with `expected 16, got 0`. Both were run against reverted code and both failed for the intended reason.
 
 ## Changed files
 
