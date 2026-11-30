@@ -634,31 +634,153 @@ return function(dm, describe, expect)
 			coordinator:stop(player)
 		end)
 
-		it("evicts detached models when the redo stack exceeds its bound", function()
+		-- REACHABILITY. The "redo stack exceeds its bound" eviction cannot be triggered
+		-- through the coordinator:
+		--   * BuildHistory.record() trims the undo stack to MAX_DEPTH, so at most 16
+		--     operations are ever undoable and at most 16 can become redo entries;
+		--   * commitUndo() inserts the entry at the tail of the redo stack, so the trim
+		--     there can only fire on a stack that is already over the bound.
+		-- Measured: 16 placements then 16 undos leaves redo at 16 and commitUndo
+		-- reports 0 discards on every step. The trim in commitUndo is unreachable
+		-- defensive code, and calling it unreachable is the accurate statement.
+		--
+		-- The redo-stack discard that IS reachable is a new action clearing a full redo
+		-- branch. That path is asserted below with a stack at the full depth of 16,
+		-- through real coordinator calls only - no history arrays are touched.
+		it("keeps redo within its bound and releases the branch a new action discards", function()
 			local coordinator, player, renderer, data = ready({})
-			-- Fill the redo stack, then grow it past MAX_DEPTH so the oldest entries are
-			-- pushed off. Undo is newest-first, so build a stack of distinct operations.
-			local lastSequence = 0
-			for index = 1, 4 do
-				local placed = coordinator:place(player, "planter", index * 2, 0, 0)
-				expect.truthy(placed.ok)
-				lastSequence = placed.history.sequence
-			end
-			-- Undo everything: four detached instances held by the redo stack.
-			for _ = 1, 4 do
-				local undone = coordinator:undo(player, lastSequence)
-				expect.truthy(undone.ok, "undo failed: " .. tostring(undone.err))
-				lastSequence = undone.history.sequence
-			end
-			expect.equal(#data.state().cityLayout.pieces, 0)
-			expect.equal(liveModels(renderer), 4, "all four are held for redo")
+			local depth = 16
+			expect.equal(
+				dm.requireModule(dm.ReplicatedStorage.Shared.Buildings.BuildHistory).MAX_DEPTH,
+				depth
+			)
 
-			-- Placing again clears the whole redo branch, so all four are released.
-			local fresh = coordinator:place(player, "planter", 9, 9, 0)
-			expect.truthy(fresh.ok)
+			-- 1. Place a full window of buildings on a non-overlapping 4x4 lattice.
+			local placedUids = {}
+			local placedAt = {}
+			for index = 1, depth do
+				local slot = index - 1
+				local x = (slot % 6) * 4
+				local z = (slot // 6) * 4
+				local placed = coordinator:place(player, "planter", x, z, 0)
+				expect.truthy(
+					placed.ok,
+					"place failed at " .. index .. ": " .. tostring(placed.err)
+				)
+				table.insert(placedUids, placed.value.uid)
+				placedAt[placed.value.uid] = { x = x, z = z }
+			end
+			expect.equal(#data.state().cityLayout.pieces, depth)
+			expect.equal(attachedModels(renderer), depth)
+
+			-- 2. Undo all of them, echoing the latest server sequence every time.
+			local sequence = coordinator:getState(player).value.history.sequence
+			for step = 1, depth do
+				local undone = coordinator:undo(player, sequence)
+				expect.truthy(undone.ok, "undo " .. step .. " failed: " .. tostring(undone.err))
+				sequence = undone.history.sequence
+			end
+			expect.equal(#data.state().cityLayout.pieces, 0, "the saved layout is empty")
+
+			-- 3. The redo stack sits exactly at the bound and never above it.
+			local history = coordinator:getState(player).value.history
+			expect.equal(history.redo, depth, "the redo stack is full")
+			expect.equal(history.undo, 0)
+			expect.truthy(history.redo <= depth, "redo must never exceed the bound")
+
+			-- 4. All 16 detached models are alive, detached and still reusable.
+			for _, uid in placedUids do
+				local model = nil
+				for _, candidate in renderer.models do
+					if candidate.uid == uid and not candidate.destroyed then
+						model = candidate
+					end
+				end
+				expect.truthy(model ~= nil, "building " .. uid .. " must remain reusable")
+				expect.falsy(model.attached, "building " .. uid .. " must stay detached")
+			end
+			expect.equal(liveModels(renderer), depth)
+			expect.equal(attachedModels(renderer), 0, "nothing is attached while the plot is empty")
+
+			-- 5. A new action diverges the timeline and discards the whole redo branch.
+			local fresh = coordinator:place(player, "planter", 20, 20, 0)
+			expect.truthy(fresh.ok, "the new action failed: " .. tostring(fresh.err))
+			local afterNew = coordinator:getState(player).value.history
+			expect.equal(afterNew.redo, 0, "the redo branch is gone")
+			expect.equal(afterNew.undo, 1)
+
+			-- 6. Every discarded entry's model was released, so only the new building is
+			-- left alive - proof the release ran, not just the stack reset.
 			expect.equal(liveModels(renderer), 1, "only the live building survives")
 			expect.equal(attachedModels(renderer), 1)
 			expect.equal(liveModels(renderer), #data.state().cityLayout.pieces)
+			for _, uid in placedUids do
+				local stillAlive = false
+				for _, candidate in renderer.models do
+					if candidate.uid == uid and not candidate.destroyed then
+						stillAlive = true
+					end
+				end
+				expect.falsy(stillAlive, "discarded building " .. uid .. " must be released")
+			end
+			-- The released instances were never re-used to render the new building.
+			expect.equal(#renderer.models, depth + 1, "the new building prepared its own model")
+
+			coordinator:stop(player)
+		end)
+
+		-- The surviving half of the scenario above: a redo stack that still fits inside
+		-- the bound is restored in full, under the original uids and cells, without
+		-- preparing replacement instances.
+		it("restores a full redo stack under the original uids without new models", function()
+			local coordinator, player, renderer, data = ready({})
+			local depth = 16
+			local placedUids = {}
+			local placedAt = {}
+			for index = 1, depth do
+				local slot = index - 1
+				local x = (slot % 6) * 4
+				local z = (slot // 6) * 4
+				local placed = coordinator:place(player, "planter", x, z, 0)
+				expect.truthy(placed.ok)
+				table.insert(placedUids, placed.value.uid)
+				placedAt[placed.value.uid] = { x = x, z = z }
+			end
+			local sequence = coordinator:getState(player).value.history.sequence
+			for step = 1, depth do
+				local undone = coordinator:undo(player, sequence)
+				expect.truthy(undone.ok, "undo " .. step .. " failed: " .. tostring(undone.err))
+				sequence = undone.history.sequence
+			end
+			expect.equal(#data.state().cityLayout.pieces, 0)
+
+			-- Redo all 16.
+			sequence = coordinator:getState(player).value.history.sequence
+			for step = 1, depth do
+				local redone = coordinator:redo(player, sequence)
+				expect.truthy(redone.ok, "redo " .. step .. " failed: " .. tostring(redone.err))
+				sequence = redone.history.sequence
+			end
+
+			-- All 16 return under their original uids at their original cells.
+			local pieces = data.state().cityLayout.pieces
+			expect.equal(#pieces, depth)
+			local restored = {}
+			for _, piece in pieces do
+				restored[piece.uid] = piece
+			end
+			for _, uid in placedUids do
+				local piece = restored[uid]
+				expect.truthy(piece ~= nil, "uid " .. uid .. " must be restored")
+				expect.equal(piece.x, placedAt[uid].x)
+				expect.equal(piece.z, placedAt[uid].z)
+				expect.equal(piece.id, "planter")
+			end
+
+			-- Redo re-attached the surviving instances; no replacements were prepared.
+			expect.equal(#renderer.models, depth, "redo must not prepare new models")
+			expect.equal(liveModels(renderer), #pieces)
+			expect.equal(attachedModels(renderer), #pieces)
 			coordinator:stop(player)
 		end)
 
