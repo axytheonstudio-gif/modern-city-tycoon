@@ -1,0 +1,339 @@
+--!strict
+-- Local-only placement experience. All final decisions and model creation remain
+-- on the server. Pointer projection uses plot coordinates rather than streamed parts.
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+
+local BuildingHud = require(script.Parent.Parent.UI.BuildingHud)
+local BuildingModels = require(Shared.Buildings.BuildingModels)
+local Catalog = require(Shared.Buildings.BlueprintCatalog)
+local CityWorldConfig = require(Shared.World.CityWorldConfig)
+local ClientNet = require(script.Parent.Parent.Net.ClientNet)
+local Grid = require(Shared.Vendor.Paddock.Grid)
+local PlacementPlan = require(Shared.Buildings.PlacementPlan)
+
+local BuildingController = { Name = "BuildingController", Priority = 40 }
+local state: any = nil
+local hud: any = nil
+local selected: string? = nil
+local ghost: Model? = nil
+local rotation = 0
+local targetX: number? = nil
+local targetZ: number? = nil
+local validTarget = false
+local previewKey: string? = nil
+local busy = false
+local touchPoint: Vector2? = nil
+local usingTouch = false
+local pendingRemoval: number? = nil
+local removalDeadline = 0
+
+local function message(text: string)
+	if hud ~= nil then
+		hud:message(text)
+	end
+end
+
+local function setState(value: any)
+	state = value
+	previewKey = nil
+	if hud ~= nil then
+		hud:setState(value)
+	end
+end
+
+local function cancelPlacement()
+	selected = nil
+	targetX, targetZ = nil, nil
+	validTarget = false
+	previewKey = nil
+	if ghost ~= nil then
+		ghost:Destroy()
+		ghost = nil
+	end
+	if hud ~= nil then
+		hud:setPlacement(false)
+	end
+end
+
+local function requestCancel()
+	if busy then
+		message("Please wait for the current request.")
+		return
+	end
+	cancelPlacement()
+	message("Placement cancelled.")
+end
+
+local function readDomain(response: any): (any?, string?)
+	if not response.ok then
+		return nil, tostring(response.err)
+	end
+	local domain = response.value
+	if type(domain) ~= "table" or not domain.ok then
+		return nil, if type(domain) == "table" then tostring(domain.err) else "invalid_response"
+	end
+	return domain.value, nil
+end
+
+local function refresh()
+	if busy then
+		return
+	end
+	busy = true
+	task.spawn(function()
+		local value, err = readDomain(ClientNet.invokeServer("GetBuildingState"))
+		busy = false
+		if value == nil then
+			setState(nil)
+			message(
+				"Your plot is not ready (" .. tostring(err) .. "). Close and reopen Build to retry."
+			)
+			return
+		end
+		setState(value)
+		message("Select a blueprint. Building costs are disabled in this prototype.")
+	end)
+end
+
+local function rotate(delta: number)
+	if selected == nil or busy then
+		return
+	end
+	local def = Catalog.get(selected)
+	if def ~= nil and def.rotatable then
+		rotation = (rotation + delta) % 4
+	end
+end
+
+local function confirm()
+	if busy or selected == nil or state == nil then
+		return
+	end
+	if not validTarget or targetX == nil or targetZ == nil then
+		message("Choose a valid position inside your plot.")
+		return
+	end
+	local id, x, z, r = selected, targetX, targetZ, rotation
+	busy = true
+	task.spawn(function()
+		local value, err = readDomain(ClientNet.invokeServer("PlaceBuilding", id, x, z, r))
+		busy = false
+		if value == nil then
+			message("Placement rejected: " .. tostring(err))
+			-- The server is authoritative. Re-read rather than trusting a stale preview.
+			refresh()
+			return
+		end
+		if state ~= nil then
+			table.insert(state.cityLayout.pieces, value)
+			state.cityLayout.nextUid = value.uid + 1
+			setState(state)
+		end
+		cancelPlacement()
+		message("Building placed. Your city will be saved with your profile session.")
+	end)
+end
+
+local function remove(uid: number)
+	if busy or state == nil then
+		return
+	end
+	if pendingRemoval ~= uid or os.clock() > removalDeadline then
+		pendingRemoval = uid
+		removalDeadline = os.clock() + 5
+		message("Tap REMOVE again within 5 seconds to confirm. No refund is configured.")
+		return
+	end
+	pendingRemoval = nil
+	busy = true
+	task.spawn(function()
+		local response = ClientNet.invokeServer("RemoveBuilding", uid)
+		busy = false
+		if not response.ok or type(response.value) ~= "table" or not response.value.ok then
+			local err = if not response.ok then response.err else response.value.err
+			message("Removal rejected: " .. tostring(err))
+			refresh()
+			return
+		end
+		if state ~= nil then
+			for i, piece in state.cityLayout.pieces do
+				if piece.uid == uid then
+					table.remove(state.cityLayout.pieces, i)
+					break
+				end
+			end
+			setState(state)
+		end
+		message("Building removed. No refund is configured.")
+	end)
+end
+
+local function selectBlueprint(id: string)
+	if busy or state == nil then
+		return
+	end
+	local def = Catalog.get(id)
+	if def == nil or not Catalog.isUnlocked(def, state.unlockedBlueprints) then
+		return
+	end
+	cancelPlacement()
+	local ok, model = pcall(BuildingModels.create, id, true)
+	if not ok then
+		message("Preview unavailable.")
+		return
+	end
+	selected = id
+	rotation = 0
+	ghost = model
+	ghost.Parent = Workspace
+	hud:setPlacement(true)
+	message("Move the preview. Q/E rotates; click to place, Escape cancels.")
+end
+
+local function updatePreview()
+	local model, id = ghost, selected
+	local camera = Workspace.CurrentCamera
+	if model == nil or id == nil or state == nil or camera == nil then
+		validTarget = false
+		previewKey = nil
+		return
+	end
+	local def = Catalog.get(id)
+	local plot = CityWorldConfig.getPlotDefinition(state.plotId)
+	if def == nil or plot == nil then
+		cancelPlacement()
+		message("Plot unavailable.")
+		return
+	end
+	local pointer = if usingTouch then touchPoint else UserInputService:GetMouseLocation()
+	if pointer == nil then
+		validTarget = false
+		previewKey = nil
+		hud:setValidity(false, "Tap the plot to position your building")
+		return
+	end
+	local ray = camera:ScreenPointToRay(pointer.X, pointer.Y)
+	if math.abs(ray.Direction.Y) < 0.00001 then
+		validTarget = false
+		previewKey = nil
+		hud:setValidity(false, "Aim at your plot")
+		return
+	end
+	local distance = (0.6 - ray.Origin.Y) / ray.Direction.Y
+	if distance <= 0 or distance > 5000 then
+		validTarget = false
+		previewKey = nil
+		hud:setValidity(false, "Aim at your plot")
+		return
+	end
+	local worldX = ray.Origin.X + ray.Direction.X * distance
+	local worldZ = ray.Origin.Z + ray.Direction.Z * distance
+	local cellX, cellZ =
+		Grid.cellAt(worldX - plot.bounds.minX, worldZ - plot.bounds.minZ, plot.gridCellSize)
+	local fw, fd = Grid.footprint(def.width, def.depth, rotation)
+	local x = math.clamp(cellX - math.floor(fw / 2), -24, 48)
+	local z = math.clamp(cellZ - math.floor(fd / 2), -24, 48)
+	targetX, targetZ = x, z
+	local nextKey =
+		string.format("%s:%s:%d:%d:%d:%s", state.plotId, id, x, z, rotation, tostring(busy))
+	if previewKey == nextKey then
+		return
+	end
+	previewKey = nextKey
+	local record, why = PlacementPlan.plan({
+		cityLayout = state.cityLayout,
+		progression = { unlockedBlueprints = state.unlockedBlueprints },
+	}, id, x, z, rotation)
+	validTarget = record ~= nil and not busy
+	model:PivotTo(BuildingModels.pivot(state.plotId, { id = id, x = x, z = z, r = rotation }))
+	local tint = if validTarget then Color3.fromRGB(70, 230, 155) else Color3.fromRGB(240, 94, 87)
+	for _, part in model:GetDescendants() do
+		if part:IsA("BasePart") and part.Name ~= "Pivot" then
+			part.Color = tint
+		end
+	end
+	hud:setValidity(
+		validTarget,
+		if validTarget
+			then "Ready to place  ·  Q/E rotate  ·  Esc cancel"
+			else "Cannot place: " .. tostring(why or "busy")
+	)
+end
+
+function BuildingController:Init()
+	UserInputService.InputBegan:Connect(function(input: InputObject, processed: boolean)
+		if processed then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.Touch then
+			usingTouch = true
+			touchPoint = Vector2.new(input.Position.X, input.Position.Y)
+		elseif
+			input.UserInputType == Enum.UserInputType.MouseMovement
+			or input.UserInputType == Enum.UserInputType.MouseButton1
+		then
+			usingTouch = false
+		end
+		if selected == nil or UserInputService:GetFocusedTextBox() ~= nil then
+			return
+		end
+		if input.KeyCode == Enum.KeyCode.Q then
+			rotate(-1)
+		elseif input.KeyCode == Enum.KeyCode.E then
+			rotate(1)
+		elseif
+			input.KeyCode == Enum.KeyCode.Escape
+			or input.UserInputType == Enum.UserInputType.MouseButton2
+		then
+			requestCancel()
+		elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+			confirm()
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input: InputObject, processed: boolean)
+		if processed then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.Touch then
+			usingTouch = true
+			touchPoint = Vector2.new(input.Position.X, input.Position.Y)
+		elseif input.UserInputType == Enum.UserInputType.MouseMovement then
+			usingTouch = false
+		end
+	end)
+end
+
+function BuildingController:Start()
+	local player = Players.LocalPlayer
+	local playerGui = player:WaitForChild("PlayerGui", 15)
+	if playerGui == nil then
+		return
+	end
+	hud = BuildingHud.mount(playerGui, {
+		onOpen = refresh,
+		onSelect = selectBlueprint,
+		onRemove = remove,
+		onRotate = rotate,
+		onConfirm = confirm,
+		onCancel = requestCancel,
+	})
+	local lastWidth, lastHeight = 0, 0
+	RunService.RenderStepped:Connect(function()
+		local camera = Workspace.CurrentCamera
+		if camera ~= nil then
+			local viewport = camera.ViewportSize
+			if viewport.X ~= lastWidth or viewport.Y ~= lastHeight then
+				lastWidth, lastHeight = viewport.X, viewport.Y
+				hud:resize(viewport)
+			end
+		end
+		updatePreview()
+	end)
+end
+
+return BuildingController
