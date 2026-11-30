@@ -489,16 +489,18 @@ function BuildingTransactions.create(options: Options): any
 		if not callOk or type(result) ~= "table" or result.ok ~= true then
 			return { ok = false, err = domainErr or "mutation_failed" }
 		end
-		local relocate = if model ~= nil then model.move else nil
-		if model ~= nil and relocate ~= nil then
-			local moveOk = pcall(function()
-				relocate(model, record)
-			end)
-			if not moveOk then
-				-- Profile committed but the world could not follow: quarantine rather than
-				-- keep rendering a building in the wrong place.
-				quarantinedPlots[session.plotId] = true
-				return { ok = false, err = "restore_cleanup_failed" }
+		if model ~= nil then
+			local relocate = model.move
+			if relocate ~= nil then
+				local moveOk = pcall(function()
+					relocate(model, record)
+				end)
+				if not moveOk then
+					-- Profile committed but the world could not follow: quarantine rather
+					-- than keep rendering a building in the wrong place.
+					quarantinedPlots[session.plotId] = true
+					return { ok = false, err = "restore_cleanup_failed" }
+				end
 			end
 		end
 		BuildHistory.record(session.history, {
@@ -725,16 +727,18 @@ function BuildingTransactions.create(options: Options): any
 			end
 		else
 			local model = session.models[operation.uid]
-			local relocate = if model ~= nil then model.move else nil
-			if model ~= nil and relocate ~= nil and committed ~= nil then
-				local moveOk = pcall(function()
-					relocate(model, committed)
-				end)
-				if not moveOk then
-					-- The profile already changed; the plot is quarantined rather than left
-					-- rendering a building in the wrong place.
-					quarantinedPlots[session.plotId] = true
-					return false, "restore_cleanup_failed"
+			if model ~= nil and committed ~= nil then
+				local relocate = model.move
+				if relocate ~= nil then
+					local moveOk = pcall(function()
+						relocate(model, committed)
+					end)
+					if not moveOk then
+						-- The profile already changed; the plot is quarantined rather than
+						-- left rendering a building in the wrong place.
+						quarantinedPlots[session.plotId] = true
+						return false, "restore_cleanup_failed"
+					end
 				end
 			end
 		end
