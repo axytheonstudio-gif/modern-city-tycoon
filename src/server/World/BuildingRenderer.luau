@@ -41,8 +41,8 @@ function BuildingRenderer.create(plotRefs: { [string]: any }): BuildingTransacti
 		end
 		-- Relocate in place using the same pivot maths as creation so the rendered
 		-- model cannot drift from the authoritative saved record.
-		function prepared.move(_prepared: any, record: any)
-			model:PivotTo(BuildingModels.pivot(plotId, record))
+		function prepared.move(_prepared: any, nextRecord: any)
+			model:PivotTo(BuildingModels.pivot(plotId, nextRecord))
 		end
 		function prepared.destroy(_prepared: any)
 			model:Destroy()

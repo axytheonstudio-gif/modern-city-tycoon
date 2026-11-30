@@ -77,10 +77,10 @@ local function detailRow(
 	row.Position = UDim2.fromOffset(12, 0)
 	row.LayoutOrder = order
 	row.Parent = parent
-	local key = label(row, caption, UDim2.new(0.5, 0, 1, 0), UDim2.fromOffset(0, 0))
+	local key = label(row, caption, UDim2.fromScale(0.5, 1), UDim2.fromOffset(0, 0))
 	key.TextColor3 = palette.TextMuted
 	key.TextSize = 12
-	local val = label(row, value, UDim2.new(0.5, 0, 1, 0), UDim2.new(0.5, 0, 0, 0))
+	local val = label(row, value, UDim2.fromScale(0.5, 1), UDim2.fromScale(0.5, 0))
 	val.TextXAlignment = Enum.TextXAlignment.Right
 	val.TextSize = 12
 	return key, val
