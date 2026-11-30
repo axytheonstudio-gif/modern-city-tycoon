@@ -48,3 +48,15 @@ Standalone developer and CI executables invoked at build/lint/test time only; no
 | **Selene** | `Kampfkarren/selene@0.32.0` | https://github.com/Kampfkarren/selene | `MPL-2.0` | Static Luau linter |
 | **StyLua** | `JohnnyMorganz/StyLua@2.6.0` | https://github.com/JohnnyMorganz/StyLua | `MPL-2.0` | Opinionated Luau code formatter |
 | **Lune** | `lune-org/lune@0.11.1` | https://github.com/lune-org/lune | `MPL-2.0` | Headless Luau runtime for automated CI specs |
+
+---
+
+## 4. Optional Local Verification Tooling (not a project dependency)
+
+`tools/local_lune_host.mjs` is an **optional developer convenience** used to execute the existing `tests/run.luau` suite on a local Luau VM when the pinned Lune binary cannot be downloaded. It is not referenced by `wally.toml`, `rokit.toml`, CI, or any addressed module source; `verify_foundation.py` fails the build if that ever changes. CI continues to run the pinned Lune toolchain above.
+
+| Tool | Version | Upstream Repository | SPDX License | Purpose |
+|---|---|---|---|---|
+| **@luau-rs/luau** | `0.739.0` (community-installed, optional) | https://github.com/luau-rs/luau | `MIT` | WebAssembly Luau runtime used only by the optional local host script |
+
+The script executes the **unmodified** production sources and the **unmodified** spec suite; it applies one narrow, in-memory source transform for a parser limitation in that distribution (a type assertion on a table-field initializer is wrapped in parentheses, which is semantically identical) and never writes to `src/` or `tests/`.

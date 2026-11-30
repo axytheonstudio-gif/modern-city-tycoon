@@ -10,7 +10,7 @@ local ClientNet = require(script.Net.ClientNet)
 local ControllerRegistry = require(script.Core.ControllerRegistry)
 local PlotController = require(script.Controllers.PlotController)
 
-local PROTOCOL_VERSION = "0.3.0-phase2"
+local PROTOCOL_VERSION = "0.4.0-phase2.1"
 
 local registry = ControllerRegistry.create()
 registry:register(PlotController)

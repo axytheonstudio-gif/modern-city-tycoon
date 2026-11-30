@@ -9,11 +9,13 @@ local Workspace = game:GetService("Workspace")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 
 local BuildingHud = require(script.Parent.Parent.UI.BuildingHud)
+local BuildingInfo = require(Shared.Buildings.BuildingInfo)
 local BuildingModels = require(Shared.Buildings.BuildingModels)
 local Catalog = require(Shared.Buildings.BlueprintCatalog)
 local CityWorldConfig = require(Shared.World.CityWorldConfig)
 local ClientNet = require(script.Parent.Parent.Net.ClientNet)
 local Grid = require(Shared.Vendor.Paddock.Grid)
+local MovePlan = require(Shared.Buildings.MovePlan)
 local PlacementPlan = require(Shared.Buildings.PlacementPlan)
 
 local BuildingController = { Name = "BuildingController", Priority = 40 }
@@ -31,6 +33,10 @@ local touchPoint: Vector2? = nil
 local usingTouch = false
 local pendingRemoval: number? = nil
 local removalDeadline = 0
+-- Phase 2.1: when set, the ghost represents an existing building being relocated.
+local movingUid: number? = nil
+-- Guards against a second undo/redo being sent while one is in flight.
+local historyBusy = false
 
 local function message(text: string)
 	if hud ~= nil then
@@ -46,8 +52,58 @@ local function setState(value: any)
 	end
 end
 
+local function isCount(value: any): boolean
+	return type(value) == "number" and value == value and value >= 0
+end
+
+-- Every successful mutation returns the authoritative history. Applying it straight
+-- away keeps the HUD counts and the sequence used by the next undo/redo in step with
+-- the server instead of waiting for a full refresh. This is display/request state
+-- only: the server still decides what an undo targets and refuses stale sequences.
+local function applyHistory(history: any): boolean
+	if type(history) ~= "table" then
+		return false
+	end
+	if not isCount(history.undo) or not isCount(history.redo) or not isCount(history.sequence) then
+		return false
+	end
+	if state == nil then
+		return false
+	end
+	state.history = {
+		undo = history.undo,
+		redo = history.redo,
+		sequence = history.sequence,
+	}
+	if hud ~= nil then
+		hud:setHistory(state.history)
+	end
+	return true
+end
+
+-- The sequence the server last reported; 0 means "no operation observed yet", which
+-- the server answers with history_changed rather than a guess.
+local function currentSequence(): number
+	if state ~= nil and type(state.history) == "table" then
+		local sequence = state.history.sequence
+		if type(sequence) == "number" then
+			return sequence
+		end
+	end
+	return 0
+end
+
+local function hasHistory(field: string): boolean
+	if state == nil or type(state.history) ~= "table" then
+		return false
+	end
+	local count = state.history[field]
+	return type(count) == "number" and count > 0
+end
+
 local function cancelPlacement()
 	selected = nil
+	movingUid = nil
 	targetX, targetZ = nil, nil
 	validTarget = false
 	previewKey = nil
@@ -56,7 +112,7 @@ local function cancelPlacement()
 		ghost = nil
 	end
 	if hud ~= nil then
-		hud:setPlacement(false)
+		hud:setPlacement(false, nil)
 	end
 end
 
@@ -65,19 +121,24 @@ local function requestCancel()
 		message("Please wait for the current request.")
 		return
 	end
+	local wasMoving = movingUid ~= nil
 	cancelPlacement()
-	message("Placement cancelled.")
+	message(if wasMoving then "Move cancelled." else "Placement cancelled.")
 end
 
-local function readDomain(response: any): (any?, string?)
+-- Returns the domain payload, the error and the server-reported history. History is
+-- carried on the domain envelope, not inside `value`, so it must be read here.
+local function readDomain(response: any): (any?, string?, any)
 	if not response.ok then
-		return nil, tostring(response.err)
+		return nil, tostring(response.err), nil
 	end
 	local domain = response.value
 	if type(domain) ~= "table" or not domain.ok then
-		return nil, if type(domain) == "table" then tostring(domain.err) else "invalid_response"
+		return nil,
+			if type(domain) == "table" then tostring(domain.err) else "invalid_response",
+			nil
 	end
-	return domain.value, nil
+	return domain.value, nil, domain.history
 end
 
 local function recoveryMessage(err: string?): string
@@ -136,9 +197,34 @@ local function confirm()
 		return
 	end
 	local id, x, z, r = selected, targetX, targetZ, rotation
+	local moving = movingUid
 	busy = true
 	task.spawn(function()
-		local value, err = readDomain(ClientNet.invokeServer("PlaceBuilding", id, x, z, r))
+		if moving ~= nil then
+			local response = ClientNet.invokeServer("MoveBuilding", moving, x, z, r)
+			busy = false
+			local value, err, movedHistory = readDomain(response)
+			if value == nil then
+				message("Move rejected: " .. tostring(err))
+				refresh()
+				return
+			end
+			if state ~= nil then
+				for index, piece in state.cityLayout.pieces do
+					if piece.uid == moving then
+						state.cityLayout.pieces[index] = value
+						break
+					end
+				end
+				setState(state)
+			end
+			applyHistory(movedHistory)
+			cancelPlacement()
+			message("Building moved.")
+			return
+		end
+		local value, err, placedHistory =
+			readDomain(ClientNet.invokeServer("PlaceBuilding", id, x, z, r))
 		busy = false
 		if value == nil then
 			message("Placement rejected: " .. tostring(err))
@@ -151,6 +237,7 @@ local function confirm()
 			state.cityLayout.nextUid = value.uid + 1
 			setState(state)
 		end
+		applyHistory(placedHistory)
 		cancelPlacement()
 		message("Building placed. Your city will be saved with your profile session.")
 	end)
@@ -177,6 +264,7 @@ local function remove(uid: number)
 			refresh()
 			return
 		end
+		local removedHistory = response.value.history
 		if state ~= nil then
 			for i, piece in state.cityLayout.pieces do
 				if piece.uid == uid then
@@ -186,7 +274,128 @@ local function remove(uid: number)
 			end
 			setState(state)
 		end
+		applyHistory(removedHistory)
 		message("Building removed. No refund is configured.")
+	end)
+end
+
+-- Begin relocating an owned building. The ghost is built from the static catalogue
+-- (never from client-supplied dimensions) and starts at the building's current cell.
+local function beginMove(uid: number)
+	if busy or state == nil then
+		return
+	end
+	local info = BuildingInfo.find(state.cityLayout.pieces, uid)
+	if info == nil then
+		message("That building is unavailable.")
+		return
+	end
+	cancelPlacement()
+	local ok, model = pcall(BuildingModels.create, info.id, true)
+	if not ok then
+		message("Preview unavailable.")
+		return
+	end
+	selected = info.id
+	movingUid = uid
+	rotation = info.rotation
+	model.Parent = Workspace
+	ghost = model
+	hud:setPlacement(true, "move")
+	message("Move the preview, then confirm. Q/E rotates; Escape cancels.")
+end
+
+local function inspect(uid: number)
+	if state == nil then
+		return
+	end
+	local info = BuildingInfo.find(state.cityLayout.pieces, uid)
+	if info == nil then
+		message("That building is unavailable.")
+		return
+	end
+	hud:showInfo(info)
+end
+
+-- Opens the building card for whatever is under the cursor, if the player owns it
+-- and no placement/move preview is active. Server records decide what is listed.
+local function inspectAtPointer()
+	if hud == nil or state == nil or selected ~= nil or busy then
+		return
+	end
+	local camera = Workspace.CurrentCamera
+	if camera == nil then
+		return
+	end
+	local pointer = if usingTouch then touchPoint else UserInputService:GetMouseLocation()
+	if pointer == nil then
+		return
+	end
+	local ray = camera:ScreenPointToRay(pointer.X, pointer.Y)
+	if math.abs(ray.Direction.Y) < 0.00001 then
+		return
+	end
+	local distance = (0.6 - ray.Origin.Y) / ray.Direction.Y
+	if distance <= 0 or distance > 5000 then
+		return
+	end
+	local worldX = ray.Origin.X + ray.Direction.X * distance
+	local worldZ = ray.Origin.Z + ray.Direction.Z * distance
+	local plot = CityWorldConfig.getPlotDefinition(state.plotId)
+	if plot == nil then
+		return
+	end
+	local cellX, cellZ =
+		Grid.cellAt(worldX - plot.bounds.minX, worldZ - plot.bounds.minZ, plot.gridCellSize)
+	for _, piece in state.cityLayout.pieces do
+		local def = Catalog.get(piece.id)
+		if def ~= nil then
+			local fw, fd = Grid.footprint(def.width, def.depth, piece.r)
+			if
+				cellX >= piece.x
+				and cellX < piece.x + fw
+				and cellZ >= piece.z
+				and cellZ < piece.z + fd
+			then
+				inspect(piece.uid)
+				return
+			end
+		end
+	end
+end
+
+-- The client only echoes the sequence it last observed; the server decides target.
+local function historyAction(endpoint: string, label: string, field: string)
+	if busy or state == nil or historyBusy then
+		return
+	end
+	-- Nothing to undo/redo: say so instead of sending a request the server must reject.
+	if not hasHistory(field) then
+		message(string.format("%s is unavailable: nothing to %s.", label, string.lower(label)))
+		return
+	end
+	historyBusy = true
+	busy = true
+	-- The latest server-reported sequence, so a press right after a mutation is not
+	-- rejected as stale just because the catalogue has not been re-read yet.
+	local sequence = currentSequence()
+	task.spawn(function()
+		local response = ClientNet.invokeServer(endpoint, sequence)
+		busy = false
+		historyBusy = false
+		local value, err, history = readDomain(response)
+		if value == nil then
+			message(label .. " rejected: " .. tostring(err))
+			refresh()
+			return
+		end
+		-- The response names what changed; the authoritative layout is re-read after.
+		local kind = if type(value) == "table" and type(value.kind) == "string"
+			then value.kind
+			else "action"
+		applyHistory(history)
+		message(string.format("%s applied to the last %s.", label, kind))
+		refresh()
 	end)
 end
 
@@ -205,10 +414,11 @@ local function selectBlueprint(id: string)
 		return
 	end
 	selected = id
+	movingUid = nil
 	rotation = 0
 	model.Parent = Workspace
 	ghost = model
-	hud:setPlacement(true)
+	hud:setPlacement(true, nil)
 	message("Move the preview. Q/E rotates; click to place, Escape cancels.")
 end
 
@@ -266,16 +476,34 @@ local function updatePreview()
 	local x = math.clamp(cellX - math.floor(fw / 2), -24, 48)
 	local z = math.clamp(cellZ - math.floor(fd / 2), -24, 48)
 	targetX, targetZ = x, z
-	local nextKey =
-		string.format("%s:%s:%d:%d:%d:%s", state.plotId, id, x, z, rotation, tostring(busy))
+	local nextKey = string.format(
+		"%s:%s:%d:%d:%d:%s:%s",
+		state.plotId,
+		id,
+		x,
+		z,
+		rotation,
+		tostring(busy),
+		tostring(movingUid)
+	)
 	if previewKey == nextKey then
 		return
 	end
 	previewKey = nextKey
-	local record, why = PlacementPlan.plan({
-		cityLayout = state.cityLayout,
-		progression = { unlockedBlueprints = state.unlockedBlueprints },
-	}, id, x, z, rotation)
+	-- Relocation validates against the layout with the moving piece excluded, so a
+	-- building can shift by one cell or rotate in place without colliding with itself.
+	local record, why
+	if movingUid ~= nil then
+		record, why = MovePlan.plan({
+			cityLayout = state.cityLayout,
+			progression = { unlockedBlueprints = state.unlockedBlueprints },
+		}, movingUid, x, z, rotation)
+	else
+		record, why = PlacementPlan.plan({
+			cityLayout = state.cityLayout,
+			progression = { unlockedBlueprints = state.unlockedBlueprints },
+		}, id, x, z, rotation)
+	end
 	validTarget = record ~= nil and not busy
 	model:PivotTo(BuildingModels.pivot(state.plotId, { id = id, x = x, z = z, r = rotation }))
 	local tint = if validTarget then Color3.fromRGB(70, 230, 155) else Color3.fromRGB(240, 94, 87)
@@ -284,11 +512,12 @@ local function updatePreview()
 			part.Color = tint
 		end
 	end
+	local verb = if movingUid ~= nil then "move" else "place"
 	hud:setValidity(
 		validTarget,
 		if validTarget
-			then "Ready to place  ·  Q/E rotate  ·  Esc cancel"
-			else "Cannot place: " .. tostring(why or "busy")
+			then string.format("Ready to %s  ·  Q/E rotate  ·  Esc cancel", verb)
+			else "Cannot " .. verb .. ": " .. tostring(why or "busy")
 	)
 end
 
@@ -348,6 +577,15 @@ function BuildingController:Start()
 		end,
 		onSelect = selectBlueprint,
 		onRemove = remove,
+		onMove = beginMove,
+		onInspect = inspect,
+		onInspectAtPointer = inspectAtPointer,
+		onUndo = function()
+			historyAction("UndoBuildingAction", "Undo", "undo")
+		end,
+		onRedo = function()
+			historyAction("RedoBuildingAction", "Redo", "redo")
+		end,
 		onRotate = rotate,
 		onConfirm = function()
 			updatePreview()

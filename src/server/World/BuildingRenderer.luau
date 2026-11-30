@@ -28,10 +28,21 @@ function BuildingRenderer.create(plotRefs: { [string]: any }): BuildingTransacti
 			model:Destroy()
 			error(err)
 		end
+		-- "ghost" in BuildingModels terms is the translucent local preview. A server
+		-- model is never a preview, but the same chassis is reused for undo redo.
 		local prepared = {}
 		function prepared.attach(_prepared: any)
 			assert(ref.plotModel.Parent ~= nil, "plot model is no longer available")
 			model.Parent = ref.plotModel
+		end
+		-- Detach keeps the model alive for redo; destroy is for rollback and release.
+		function prepared.detach(_prepared: any)
+			model.Parent = nil
+		end
+		-- Relocate in place using the same pivot maths as creation so the rendered
+		-- model cannot drift from the authoritative saved record.
+		function prepared.move(_prepared: any, nextRecord: any)
+			model:PivotTo(BuildingModels.pivot(plotId, nextRecord))
 		end
 		function prepared.destroy(_prepared: any)
 			model:Destroy()
