@@ -260,7 +260,8 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 	local toastToken = 0
 	local historyCounts = { undo = 0, redo = 0, sequence = 0 }
 	local inspectedUid: number? = nil
-	local hud = {}
+	-- Annotated so the helpers attached below stay callable from the callbacks.
+	local hud: { [string]: any } = {}
 
 	local function redrawHistory()
 		undo.BackgroundColor3 = if historyCounts.undo > 0

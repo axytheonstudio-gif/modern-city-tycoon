@@ -702,7 +702,7 @@ function BuildingTransactions.create(options: Options): any
 			-- Reused models may legitimately be detached already (an undone removal
 			-- leaves the instance alive but unparented), so the real prior state is
 			-- read from the ledger rather than assumed.
-			local wasAttached = (not created) and isAttached(model)
+			local wasAttached: boolean = (not created) and isAttached(model)
 			if wasAttached and not detachModel(model) then
 				return false, "render_failed"
 			end
@@ -719,13 +719,14 @@ function BuildingTransactions.create(options: Options): any
 				return false, "render_failed"
 			end
 			stagedModel = model
-			stagedState = {
+			local nextState: ModelState = {
 				uid = record.uid,
 				model = model,
 				created = created,
 				wasAttached = wasAttached,
 				mapped = session.models[record.uid] == model,
 			}
+			stagedState = nextState
 			if session.models[record.uid] == nil then
 				session.models[record.uid] = model
 			end
