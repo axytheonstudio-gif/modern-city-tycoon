@@ -84,7 +84,8 @@ Each row below is the run for **that exact commit**, not a later or earlier head
 | Commit | Purpose | CI |
 | --- | --- | --- |
 | `86385d3` | Phase 2.1 feature (after formatting and analysis fixes) | run [46364179196](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46364179196) — all gates pass |
-| `68f4a14` | Correctness review: rollback lifecycle and client history sync | see *"Regression-fix verification"* below |
+| `68f4a14` | Correctness review: rollback lifecycle and client history sync | superseded by `8be90c5` before it went green |
+| `8be90c5` | Review fixes completed (Selene and `luau-lsp` corrections) | run [46415475022](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46415475022) — all gates pass |
 
 Intermediate runs earlier on this branch (`46361479490` for the Selene finding and `46363775543` for the `luau-lsp` narrowing fixes) were each on an earlier head, not on `86385d3`, and are not evidence for this tree.
 
@@ -117,7 +118,7 @@ A separate ledger records instances whose destruction failed, and `ensureModel` 
 * Every new test was run against the **pre-fix** code and observed to fail, then against the fix and observed to pass, so none of them is vacuous.
 * The fake renderers in `building_transactions.spec.luau` and `building_manage.spec.luau` now fail `attach()`, `detach()` and `move()` on a destroyed model, matching `Instance` lifecycle instead of silently accepting reuse.
 * `python3 tools/verify_foundation.py` and the pinned StyLua 2.6.0 check over the full CI file set pass locally.
-* **CI run for `68f4a14`:** see the note at the end of this section; it is recorded with its own run id and exact SHA so no earlier run is implied to have tested this tree.
+* **CI:** run [46415475022](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46415475022) passes every gate on `8be90c53357482fc69961f8e04de1cbef7757c63`: foundation/licence verification, pinned Rokit and Wally installs, StyLua, Selene (0 errors, 0 warnings), the Lune suite, both Rojo builds with the compiled-place security audit, and the Roblox-aware `luau-lsp` analysis. The two review commits before it (`68f4a14`, `4a901c3`) each failed CI for a different reason — a leftover duplicate declaration flagged by Selene, then three `luau-lsp` annotation errors — and both are recorded here rather than hidden. Only `8be90c5` is the tested review head.
 
 ### Defect coverage map
 
