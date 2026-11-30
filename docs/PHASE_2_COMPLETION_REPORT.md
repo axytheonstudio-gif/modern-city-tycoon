@@ -63,4 +63,4 @@ No interactive Roblox Studio, physical mobile device, multi-client server or liv
 
 ## PR and commits
 
-The branch contains the Phase 2 commits from `262d545` through `77bde4b` plus subsequent finalization commits; see Git history and the PR for the exact final head and CI. PR targets main and must remain unmerged pending review and the manual tests above. No experience was published.
+PR: [#2 — Phase 2: server-authoritative building placement and blueprints](https://github.com/axytheonstudio-gif/modern-city-tycoon/pull/2), targeting main. The branch contains the Phase 2 commits from `262d545` through `6f0b89a` plus this report update; see Git history and the PR for the exact final head and CI. The PR must remain unmerged pending review and the manual tests above. No experience was published.
