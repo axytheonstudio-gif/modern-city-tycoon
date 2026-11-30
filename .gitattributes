@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.luau linguist-language=Luau
+*.lua linguist-language=Luau
+vendor/** linguist-vendored
+src/server/Vendor/** linguist-vendored
+src/shared/Vendor/** linguist-vendored

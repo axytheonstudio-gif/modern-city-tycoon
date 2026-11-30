@@ -1,0 +1,19 @@
+std = "roblox"
+
+exclude = [
+  "Packages/**",
+  "ServerPackages/**",
+  "DevPackages/**",
+  "vendor/**",
+  "src/server/Vendor/**",
+  "src/shared/Vendor/**",
+  "tests/**",
+]
+
+[lints]
+undefined_variable = "deny"
+unscoped_variables = "deny"
+shadowing = "warn"
+unused_variable = "warn"
+multiple_statements = "warn"
+global_usage = "deny"
