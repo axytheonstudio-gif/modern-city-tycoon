@@ -26,6 +26,9 @@ export type Callbacks = {
 
 local BuildingHud = {}
 
+-- Documented minimum touch target for interactive controls in this HUD.
+BuildingHud.MIN_TOUCH_TARGET = 48
+
 local function corner(parent: Instance, radius: number)
 	local c = Instance.new("UICorner")
 	c.CornerRadius = UDim.new(0, radius)
@@ -278,13 +281,31 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 		redo.Text = string.format("REDO (%d)", historyCounts.redo)
 	end
 
+	-- Touch-target metrics for the owned-building card. 48 px is the documented
+	-- minimum and these are the only per-building actions, so the card is sized from
+	-- the control height rather than squeezing the controls into a fixed card.
+	local CARD_PADDING = 10
+	local CARD_TITLE_HEIGHT = 20
+	local CARD_META_HEIGHT = 16
+	local CARD_LABEL_GAP = 4 -- title -> meta
+	local CARD_ACTION_GAP = 8 -- meta -> action row
+	local ACTION_HEIGHT = BuildingHud.MIN_TOUCH_TARGET
+	local ACTION_GAP = 4 -- horizontal gap between the three actions
+	local CARD_HEIGHT = CARD_PADDING -- top padding
+		+ CARD_TITLE_HEIGHT
+		+ CARD_LABEL_GAP
+		+ CARD_META_HEIGHT
+		+ CARD_ACTION_GAP
+		+ ACTION_HEIGHT
+		+ CARD_PADDING -- bottom padding
+
 	-- One card per owned building: name/uid plus MOVE, INFO and REMOVE actions.
 	local function buildOwnedCard(info: BuildingInfo.Info, order: number)
 		local card = Instance.new("Frame")
 		card.Name = "Owned_" .. tostring(info.uid)
 		card.BackgroundColor3 = palette.SurfaceElevated
 		card.BorderSizePixel = 0
-		card.Size = UDim2.new(1, -8, 0, 88)
+		card.Size = UDim2.new(1, -8, 0, CARD_HEIGHT)
 		card.LayoutOrder = order
 		card.Parent = scroll
 		corner(card, 8)
@@ -292,8 +313,8 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 		local cardTitle = label(
 			card,
 			string.format("%s  ·  #%d", info.name, info.uid),
-			UDim2.new(1, -20, 0, 20),
-			UDim2.fromOffset(10, 6)
+			UDim2.new(1, -20, 0, CARD_TITLE_HEIGHT),
+			UDim2.fromOffset(CARD_PADDING, CARD_PADDING)
 		)
 		cardTitle.TextSize = 13
 		cardTitle.Font = Enum.Font.GothamBold
@@ -308,22 +329,38 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 				info.rotationLabel,
 				info.positionLabel
 			),
-			UDim2.new(1, -20, 0, 16),
-			UDim2.fromOffset(10, 26)
+			UDim2.new(1, -20, 0, CARD_META_HEIGHT),
+			UDim2.fromOffset(CARD_PADDING, CARD_PADDING + CARD_TITLE_HEIGHT + CARD_LABEL_GAP)
 		)
 		meta.TextColor3 = palette.TextMuted
 		meta.TextSize = 10
 
+		-- Three equal columns inside the card padding, separated by ACTION_GAP.
+		local actionsY = CARD_HEIGHT - CARD_PADDING - ACTION_HEIGHT
 		local uid = info.uid
-		local moveBtn = button(card, "MOVE", UDim2.new(0.32, -4, 0, 34), UDim2.fromOffset(10, 46))
-		moveBtn.TextSize = 11
+		local moveBtn = button(
+			card,
+			"MOVE",
+			UDim2.new(1 / 3, -ACTION_GAP, 0, ACTION_HEIGHT),
+			UDim2.fromOffset(CARD_PADDING, actionsY)
+		)
+		moveBtn.TextSize = 12
 		moveBtn.BackgroundColor3 = palette.AccentGold
 		moveBtn.TextColor3 = palette.SurfacePrimary
-		local infoBtn = button(card, "INFO", UDim2.new(0.32, -4, 0, 34), UDim2.new(0.33, 0, 0, 46))
-		infoBtn.TextSize = 11
-		local removeBtn =
-			button(card, "REMOVE", UDim2.new(0.32, -4, 0, 34), UDim2.new(0.66, 0, 0, 46))
-		removeBtn.TextSize = 11
+		local infoBtn = button(
+			card,
+			"INFO",
+			UDim2.new(1 / 3, -ACTION_GAP, 0, ACTION_HEIGHT),
+			UDim2.new(1 / 3, ACTION_GAP / 2, 0, actionsY)
+		)
+		infoBtn.TextSize = 12
+		local removeBtn = button(
+			card,
+			"REMOVE",
+			UDim2.new(1 / 3, -ACTION_GAP, 0, ACTION_HEIGHT),
+			UDim2.new(2 / 3, ACTION_GAP, 0, actionsY)
+		)
+		removeBtn.TextSize = 12
 		removeBtn.BackgroundColor3 = palette.AccentDanger
 
 		moveBtn.MouseButton1Click:Connect(function()

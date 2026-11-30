@@ -34,6 +34,11 @@ type Session = {
 	plotId: string,
 	models: { [number]: PreparedModel },
 	history: BuildHistory.History,
+	-- Uids in the last authoritative layout this session observed. Used to tell a
+	-- building that still exists (and must never be destroyed) from one that only
+	-- survives as a deferred undo record. Refreshed from every profile snapshot the
+	-- coordinator reads, and mirrored by the mutation callbacks below.
+	layout: { [number]: boolean },
 }
 
 -- What a model looked like before a history operation touched it. A rollback must
@@ -157,6 +162,72 @@ function BuildingTransactions.create(options: Options): any
 		return true
 	end
 
+	-- Replaces the session's view of which buildings the saved layout contains.
+	local function setLayout(session: Session, pieces: { any }?)
+		local layout: { [number]: boolean } = {}
+		if pieces ~= nil then
+			for _, piece in pieces do
+				layout[piece.uid] = true
+			end
+		end
+		session.layout = layout
+	end
+
+	-- Uids that any surviving history entry could still bring back. An entry is the
+	-- last reference to a detached model, so a model stays alive while its uid is
+	-- still named by EITHER stack.
+	local function uidsInHistory(history: BuildHistory.History): { [number]: boolean }
+		local referenced: { [number]: boolean } = {}
+		for _, entry in history.undoStack do
+			referenced[entry.uid] = true
+		end
+		for _, entry in history.redoStack do
+			referenced[entry.uid] = true
+		end
+		return referenced
+	end
+
+	-- Releases world models that the bounded history can no longer restore.
+	--
+	-- Only a model that is BOTH detached and no longer required is destroyed: a model
+	-- that is still attached belongs to the saved layout, and a model whose uid is
+	-- still named by a surviving history entry can still be brought back by undo or
+	-- redo. The mapping is cleared only when it still points at that exact instance,
+	-- so a mapping replaced by a newer operation is never dropped.
+	--
+	-- Returns false when a model could not be cleaned, in which case the caller
+	-- quarantines the plot: a leaked attached instance must never be silently
+	-- forgotten, and the caller must not report success.
+	local function releaseDiscardedModels(
+		session: Session,
+		discarded: { BuildHistory.Operation }
+	): boolean
+		if #discarded == 0 then
+			return true
+		end
+		local referenced = uidsInHistory(session.history)
+		local cleaned = true
+		for _, entry in discarded do
+			local uid = entry.uid
+			if not referenced[uid] and not session.layout[uid] then
+				local model = session.models[uid]
+				if model ~= nil and not isAttached(model) then
+					if destroyModel(model) then
+						if session.models[uid] == model then
+							session.models[uid] = nil
+						end
+					else
+						cleaned = false
+					end
+				end
+			end
+		end
+		return cleaned
+	end
+
+	-- Applies an already-validated operation. All world-model work is staged BEFORE the
+	-- profile mutation and rolled back if the mutation fails, so a failed undo/redo can
+	-- never leave the rendered city out of step with the saved city.
 	function coordinator.stop(_self: any, player: Player)
 		epochs[player] = (epochs[player] or 0) + 1
 		local session = sessions[player]
@@ -253,10 +324,15 @@ function BuildingTransactions.create(options: Options): any
 			if (epochs[player] or 0) ~= epoch or not owns(player, plotId) then
 				error("session_changed")
 			end
+			local layout: { [number]: boolean } = {}
+			for _, piece in city.pieces do
+				layout[piece.uid] = true
+			end
 			sessions[player] = {
 				plotId = plotId,
 				models = models,
 				history = BuildHistory.create(),
+				layout = layout,
 			}
 			failures[player] = nil
 			return { ok = true }
@@ -311,6 +387,9 @@ function BuildingTransactions.create(options: Options): any
 		if snapshot == nil then
 			return { ok = false, err = "profile_not_loaded" }
 		end
+		-- A read is a good moment to resynchronise the layout view; the mutation
+		-- callbacks below keep it exact between reads.
+		setLayout(session, snapshot.cityLayout.pieces)
 		return {
 			ok = true,
 			value = {
@@ -390,7 +469,8 @@ function BuildingTransactions.create(options: Options): any
 			}
 		end
 		session.models[record.uid] = model
-		BuildHistory.record(session.history, {
+		session.layout[record.uid] = true
+		local evicted = BuildHistory.record(session.history, {
 			kind = "place",
 			uid = record.uid,
 			id = record.id,
@@ -400,6 +480,11 @@ function BuildingTransactions.create(options: Options): any
 			r = record.r,
 		})
 		busy[player] = nil
+		-- The new action killed any redo branch; release what it was holding.
+		if not releaseDiscardedModels(session, evicted.discarded) then
+			quarantinedPlots[session.plotId] = true
+			return { ok = false, err = "restore_cleanup_failed" }
+		end
 		return { ok = true, value = record, history = BuildHistory.describe(session.history) }
 	end
 
@@ -486,8 +571,9 @@ function BuildingTransactions.create(options: Options): any
 				return { ok = false, err = "restore_cleanup_failed" }
 			end
 		end
+		session.layout[uid] = nil
 		if removed ~= nil then
-			BuildHistory.record(session.history, {
+			local evicted = BuildHistory.record(session.history, {
 				kind = "remove",
 				uid = uid,
 				id = removed.id,
@@ -496,6 +582,10 @@ function BuildingTransactions.create(options: Options): any
 				z = removed.z,
 				r = removed.r,
 			})
+			if not releaseDiscardedModels(session, evicted.discarded) then
+				quarantinedPlots[session.plotId] = true
+				return { ok = false, err = "restore_cleanup_failed" }
+			end
 		end
 		return { ok = true, history = BuildHistory.describe(session.history) }
 	end
@@ -613,7 +703,7 @@ function BuildingTransactions.create(options: Options): any
 				end
 			end
 		end
-		BuildHistory.record(session.history, {
+		local evicted = BuildHistory.record(session.history, {
 			kind = "move",
 			uid = uid,
 			id = record.id,
@@ -625,12 +715,13 @@ function BuildingTransactions.create(options: Options): any
 			z = record.z,
 			r = record.r,
 		})
+		if not releaseDiscardedModels(session, evicted.discarded) then
+			quarantinedPlots[session.plotId] = true
+			return { ok = false, err = "restore_cleanup_failed" }
+		end
 		return { ok = true, value = record, history = BuildHistory.describe(session.history) }
 	end
 
-	-- Applies an already-validated operation. All world-model work is staged BEFORE the
-	-- profile mutation and rolled back if the mutation fails, so a failed undo/redo can
-	-- never leave the rendered city out of step with the saved city.
 	local function applyHistoryOperation(
 		player: Player,
 		session: Session,
@@ -857,6 +948,9 @@ function BuildingTransactions.create(options: Options): any
 
 		-- Committed: finish the world side.
 		if operation.kind == "remove" then
+			session.layout[operation.uid] = nil
+		elseif operation.kind == "place" then
+			session.layout[operation.uid] = true
 			if detachFallback and stagedModel == nil then
 				local model = session.models[operation.uid]
 				session.models[operation.uid] = nil
@@ -914,7 +1008,11 @@ function BuildingTransactions.create(options: Options): any
 		if not ok then
 			return { ok = false, err = err }
 		end
-		BuildHistory.commitUndo(session.history)
+		local commit = BuildHistory.commitUndo(session.history)
+		if not releaseDiscardedModels(session, commit.discarded) then
+			quarantinedPlots[session.plotId] = true
+			return { ok = false, err = "restore_cleanup_failed" }
+		end
 		return {
 			ok = true,
 			value = { kind = operation.kind, uid = operation.uid },
@@ -941,7 +1039,11 @@ function BuildingTransactions.create(options: Options): any
 		if not ok then
 			return { ok = false, err = err }
 		end
-		BuildHistory.commitRedo(session.history)
+		local commit = BuildHistory.commitRedo(session.history)
+		if not releaseDiscardedModels(session, commit.discarded) then
+			quarantinedPlots[session.plotId] = true
+			return { ok = false, err = "restore_cleanup_failed" }
+		end
 		return {
 			ok = true,
 			value = { kind = operation.kind, uid = operation.uid },

@@ -33,12 +33,12 @@ return function(dm, describe, expect)
 			history.record(h, op("place", 1))
 			history.record(h, op("place", 2))
 			expect.equal(history.peekUndo(h).uid, 2)
-			local undone = history.commitUndo(h)
+			local undone = history.commitUndo(h).operation
 			expect.equal(undone.uid, 2)
 			expect.equal(history.describe(h).undo, 1)
 			expect.equal(history.describe(h).redo, 1)
 			expect.equal(history.peekRedo(h).uid, 2)
-			local redone = history.commitRedo(h)
+			local redone = history.commitRedo(h).operation
 			expect.equal(redone.uid, 2)
 			expect.equal(history.describe(h).undo, 2)
 			expect.equal(history.describe(h).redo, 0)
@@ -94,10 +94,61 @@ return function(dm, describe, expect)
 			expect.equal(back.fromR, 2)
 		end)
 
+		-- The coordinator can only release world models for entries it is told about,
+		-- so every discard path must report exactly what it dropped.
+		it("reports every entry it discards", function()
+			local h = history.create()
+			-- Normal recording discards nothing.
+			expect.equal(#history.record(h, op("place", 1)).discarded, 0)
+			-- Clearing the redo branch reports the whole branch, oldest first.
+			history.commitUndo(h)
+			local discarded = history.record(h, op("place", 2)).discarded
+			expect.equal(#discarded, 1)
+			expect.equal(discarded[1].uid, 1)
+			-- Undo-stack overflow reports the oldest entries, in eviction order.
+			local recorded = {}
+			for index = 3, history.MAX_DEPTH + 20 do
+				local eviction = history.record(h, op("place", index))
+				for _, entry in eviction.discarded do
+					table.insert(recorded, entry.uid)
+				end
+			end
+			expect.equal(#h.undoStack, history.MAX_DEPTH)
+			expect.truthy(#recorded > 0, "filling past the bound must report evictions")
+			-- Everything reported is older than what survived, and nothing below the
+			-- surviving floor was silently dropped.
+			local floor = h.undoStack[1].uid
+			for _, uid in recorded do
+				expect.truthy(uid < floor, "evicted entries are older than the survivors")
+			end
+			expect.equal(recorded[1], 2, "the oldest entry goes first")
+			-- Committing an undo reports anything pushed off the redo stack.
+			local commit = history.commitUndo(h)
+			expect.truthy(commit.operation ~= nil)
+			expect.equal(#commit.discarded, 0)
+			-- A redo commit only overflows when the redo entry returned to an undo stack
+			-- that is already at the bound. Reach that state directly.
+			local h2 = history.create()
+			for index = 1, history.MAX_DEPTH do
+				history.record(h2, op("place", 500 + index))
+			end
+			history.commitUndo(h2) -- undo: MAX_DEPTH - 1, redo: 1
+			history.record(h2, op("place", 900)) -- fills undo, clears redo
+			expect.equal(#h2.undoStack, history.MAX_DEPTH)
+			-- Push a redo entry in without shrinking the undo stack below the bound by
+			-- restoring the exact stack shape commitRedo expects.
+			table.insert(h2.redoStack, op("place", 901))
+			local redoCommit = history.commitRedo(h2)
+			expect.truthy(redoCommit.operation ~= nil)
+			expect.equal(#h2.undoStack, history.MAX_DEPTH, "the stack stays bounded")
+			expect.equal(#redoCommit.discarded, 1, "the oldest undo entry is reported")
+			expect.equal(redoCommit.discarded[1].uid, 501)
+		end)
+
 		it("returns nil instead of erroring when a stack is empty", function()
 			local h = history.create()
-			expect.equal(history.commitUndo(h), nil)
-			expect.equal(history.commitRedo(h), nil)
+			expect.equal(history.commitUndo(h).operation, nil)
+			expect.equal(history.commitRedo(h).operation, nil)
 			expect.equal(history.peekUndo(h), nil)
 			expect.equal(history.peekRedo(h), nil)
 		end)

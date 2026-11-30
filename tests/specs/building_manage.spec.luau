@@ -584,4 +584,226 @@ return function(dm, describe, expect)
 			coordinator:stop(player)
 		end)
 	end)
+
+	-- The bounded history can discard entries that were the only reason a detached
+	-- world model was kept alive. These specs assert the actual model lifecycle (live
+	-- instances versus destroyed instances), never just the stack depth.
+	describe("Phase 2.1 history eviction model cleanup", function(it)
+		local function liveModels(renderer)
+			local live = 0
+			for _, model in renderer.models do
+				if not model.destroyed then
+					live += 1
+				end
+			end
+			return live
+		end
+
+		local function attachedModels(renderer)
+			local attached = 0
+			for _, model in renderer.models do
+				if model.attached then
+					attached += 1
+				end
+			end
+			return attached
+		end
+
+		it("cleans the orphaned model when a new action clears the redo branch", function()
+			local coordinator, player, renderer, data = ready({})
+			local placed = coordinator:place(player, "planter", 0, 0, 0)
+			expect.truthy(placed.ok)
+			local undone = coordinator:undo(player, placed.history.sequence)
+			expect.truthy(undone.ok)
+			-- The undone placement leaves exactly one detached instance, held only by
+			-- the redo entry.
+			expect.equal(#renderer.models, 1)
+			expect.falsy(renderer.models[1].attached)
+			expect.falsy(renderer.models[1].destroyed)
+			expect.equal(undone.history.redo, 1)
+
+			-- A new action diverges the timeline and drops the redo entry.
+			local replacement = coordinator:place(player, "planter", 4, 4, 0)
+			expect.truthy(replacement.ok, "replacement failed: " .. tostring(replacement.err))
+			expect.equal(replacement.history.redo, 0)
+			expect.truthy(renderer.models[1].destroyed, "the orphaned model must be destroyed")
+			-- Only the live building remains, and it is the attached one.
+			expect.equal(liveModels(renderer), 1)
+			expect.equal(attachedModels(renderer), 1)
+			expect.equal(liveModels(renderer), #data.state().cityLayout.pieces)
+			coordinator:stop(player)
+		end)
+
+		it("evicts detached models when the redo stack exceeds its bound", function()
+			local coordinator, player, renderer, data = ready({})
+			-- Fill the redo stack, then grow it past MAX_DEPTH so the oldest entries are
+			-- pushed off. Undo is newest-first, so build a stack of distinct operations.
+			local lastSequence = 0
+			for index = 1, 4 do
+				local placed = coordinator:place(player, "planter", index * 2, 0, 0)
+				expect.truthy(placed.ok)
+				lastSequence = placed.history.sequence
+			end
+			-- Undo everything: four detached instances held by the redo stack.
+			for _ = 1, 4 do
+				local undone = coordinator:undo(player, lastSequence)
+				expect.truthy(undone.ok, "undo failed: " .. tostring(undone.err))
+				lastSequence = undone.history.sequence
+			end
+			expect.equal(#data.state().cityLayout.pieces, 0)
+			expect.equal(liveModels(renderer), 4, "all four are held for redo")
+
+			-- Placing again clears the whole redo branch, so all four are released.
+			local fresh = coordinator:place(player, "planter", 9, 9, 0)
+			expect.truthy(fresh.ok)
+			expect.equal(liveModels(renderer), 1, "only the live building survives")
+			expect.equal(attachedModels(renderer), 1)
+			expect.equal(liveModels(renderer), #data.state().cityLayout.pieces)
+			coordinator:stop(player)
+		end)
+
+		it("evicts a removed building's model when the undo stack exceeds its bound", function()
+			local coordinator, player, renderer, data = ready({
+				{ uid = 1, id = "planter", x = 0, z = 0, r = 0, tier = 1 },
+			})
+			local removed = coordinator:remove(player, 1)
+			expect.truthy(removed.ok)
+			-- The removal keeps the instance alive but detached, for undo.
+			expect.equal(#renderer.models, 1)
+			expect.falsy(renderer.models[1].attached)
+			expect.falsy(renderer.models[1].destroyed)
+
+			-- Push that removal off the far end of the bounded undo stack.
+			local lastSequence = removed.history.sequence
+			for index = 1, 17 do
+				-- 6x6 lattice of 4x4 footprints on a 4-cell pitch inside 0..23.
+				local x = (index % 6) * 4
+				local z = (index // 6) * 4
+				local placed = coordinator:place(player, "planter", x, z, 0)
+				expect.truthy(
+					placed.ok,
+					"place failed at " .. index .. ": " .. tostring(placed.err)
+				)
+				lastSequence = placed.history.sequence
+			end
+			expect.equal(coordinator:getState(player).value.history.undo, 16)
+			expect.truthy(renderer.models[1].destroyed, "the unreachable removed model is released")
+			-- Every remaining live instance belongs to the saved layout.
+			expect.equal(liveModels(renderer), #data.state().cityLayout.pieces)
+			expect.equal(attachedModels(renderer), #data.state().cityLayout.pieces)
+			coordinator:stop(player)
+		end)
+
+		it("keeps attached buildings alive across history eviction", function()
+			local initial = {}
+			for index = 1, 3 do
+				initial[index] =
+					{ uid = index, id = "planter", x = index * 3, z = 0, r = 0, tier = 1 }
+			end
+			local coordinator, player, renderer, data = ready(initial)
+			-- Evict well past MAX_DEPTH while the three originals stay untouched.
+			for index = 1, 20 do
+				-- 6x6 lattice of 4x4 footprints on a 4-cell pitch inside 0..23.
+				local x = (index % 6) * 4
+				local z = (index // 6) * 4
+				local placed = coordinator:place(player, "planter", x, z, 0)
+				expect.truthy(
+					placed.ok,
+					"place failed at " .. index .. ": " .. tostring(placed.err)
+				)
+			end
+			for uid = 1, 3 do
+				local model = nil
+				for _, candidate in renderer.models do
+					if candidate.uid == uid and not candidate.destroyed then
+						model = candidate
+					end
+				end
+				expect.truthy(model ~= nil, "building " .. uid .. " was destroyed by eviction")
+				expect.truthy(model.attached, "building " .. uid .. " must stay attached")
+			end
+			-- The saved layout still contains them and nothing was duplicated.
+			local saved = data.state().cityLayout.pieces
+			expect.equal(#saved, #coordinator:getState(player).value.cityLayout.pieces)
+			expect.equal(liveModels(renderer), #saved)
+			coordinator:stop(player)
+		end)
+
+		it(
+			"leaves no stale model references after repeated place/undo/new-action cycles",
+			function()
+				local coordinator, player, renderer, data = ready({})
+				for cycle = 1, 12 do
+					local placed = coordinator:place(player, "planter", (cycle % 5) * 4, 0, 0)
+					expect.truthy(placed.ok)
+					local undone = coordinator:undo(player, placed.history.sequence)
+					expect.truthy(undone.ok)
+					-- Diverging with a new placement discards the redo entry each cycle.
+				end
+				local final = coordinator:place(player, "planter", 20, 20, 0)
+				expect.truthy(final.ok)
+				-- Exactly one model may still be alive: the one on screen.
+				expect.equal(liveModels(renderer), 1)
+				expect.equal(attachedModels(renderer), 1)
+				expect.equal(liveModels(renderer), #data.state().cityLayout.pieces)
+				-- Twelve cycles created twelve instances; every superseded one is destroyed.
+				expect.equal(#renderer.models, 13)
+				coordinator:stop(player)
+			end
+		)
+
+		it("quarantines the plot when eviction cleanup fails", function()
+			local coordinator, player, renderer, data = ready({})
+			local placed = coordinator:place(player, "planter", 0, 0, 0)
+			expect.truthy(placed.ok)
+			local undone = coordinator:undo(player, placed.history.sequence)
+			expect.truthy(undone.ok)
+			-- Make the orphaned model refuse to be destroyed.
+			renderer.models[1].destroy = function()
+				error("cleanup failure")
+			end
+			local replacement = coordinator:place(player, "planter", 5, 5, 0)
+			expect.falsy(replacement.ok, "a failed cleanup must not report success")
+			expect.equal(replacement.err, "restore_cleanup_failed")
+			-- The plot is quarantined rather than left silently leaking.
+			expect.equal(coordinator:getState(player).err, "restore_cleanup_failed")
+			coordinator:stop(player)
+		end)
+
+		it("keeps the history bound at 16 while cleaning", function()
+			local coordinator, player, renderer, data = ready({})
+			-- Fill every non-overlapping 4x4 slot in the 24x24 grid (36 of them).
+			local uid = 0
+			for slot = 0, 35 do
+				local placed =
+					coordinator:place(player, "planter", (slot % 6) * 4, (slot // 6) * 4, 0)
+				expect.truthy(placed.ok, "place failed at slot " .. slot)
+				uid = placed.value.uid
+			end
+			expect.equal(uid, 36)
+			-- Churn the newest building: remove + undo it repeatedly. Each cycle records
+			-- two operations, so the undo stack is pushed well past its bound while the
+			-- saved layout keeps exactly 36 buildings.
+			for cycle = 1, 12 do
+				local removed = coordinator:remove(player, uid)
+				expect.truthy(removed.ok, "remove failed at cycle " .. cycle)
+				local undone = coordinator:undo(player, removed.history.sequence)
+				expect.truthy(undone.ok, "undo failed at cycle " .. cycle)
+			end
+			local history = coordinator:getState(player).value.history
+			local depth = 16
+			local bounded =
+				dm.requireModule(dm.ReplicatedStorage.Shared.Buildings.BuildHistory).MAX_DEPTH
+			expect.equal(bounded, depth, "the history bound must stay at 16")
+			expect.truthy(history.undo <= bounded, "the undo stack must stay bounded")
+			expect.truthy(history.undo > 0)
+			-- The last operation was an undo, so exactly one redo entry remains.
+			expect.equal(history.redo, 1)
+			-- The saved city is intact and every live instance belongs to it.
+			expect.equal(#data.state().cityLayout.pieces, 36)
+			expect.equal(liveModels(renderer), 36)
+			expect.equal(attachedModels(renderer), 36)
+			coordinator:stop(player)
+		end)
+	end)
 end

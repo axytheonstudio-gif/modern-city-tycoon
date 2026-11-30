@@ -42,20 +42,41 @@ function BuildHistory.create(): History
 	return { undoStack = {}, redoStack = {}, sequence = 0 }
 end
 
-local function trim(stack: { Operation })
+-- Drops the oldest entries beyond MAX_DEPTH and returns them, so the caller can
+-- release the world models those entries were the last reference to. An eviction is
+-- never silent: the coordinator is told exactly what left the stack.
+local function trim(stack: { Operation }): { Operation }
+	local evicted = {}
 	while #stack > BuildHistory.MAX_DEPTH do
-		table.remove(stack, 1)
+		table.insert(evicted, table.remove(stack, 1))
 	end
+	return evicted
 end
 
 -- Records a committed operation. Any redo branch is discarded because the timeline
 -- has diverged, and `sequence` only advances when state actually changed.
-function BuildHistory.record(history: History, operation: Operation): History
-	table.insert(history.undoStack, operation)
-	trim(history.undoStack)
+--
+-- Returns the entries that were discarded: the whole previous redo branch (its
+-- inverse operations can no longer be reached) and any undo entry pushed past the
+-- bound. Callers use this to release models that nothing can restore any more.
+export type Eviction = {
+	-- Operations that no longer appear on either stack.
+	discarded: { Operation },
+}
+
+function BuildHistory.record(history: History, operation: Operation): Eviction
+	local discarded = {}
+	-- The redo branch dies here, oldest first for deterministic cleanup order.
+	for _, entry in history.redoStack do
+		table.insert(discarded, entry)
+	end
 	table.clear(history.redoStack)
+	table.insert(history.undoStack, operation)
+	for _, entry in trim(history.undoStack) do
+		table.insert(discarded, entry)
+	end
 	history.sequence += 1
-	return history
+	return { discarded = discarded }
 end
 
 function BuildHistory.canUndo(history: History): boolean
@@ -78,27 +99,35 @@ end
 
 -- Moves the head of the undo stack onto the redo stack. Call ONLY after the inverse
 -- operation has committed successfully.
-function BuildHistory.commitUndo(history: History): Operation?
+-- Returns the committed operation plus any entry pushed off the far end of the redo
+-- stack. Because the entry is re-inserted at the tail, trimming can only ever drop
+-- entries that were already older than this one.
+export type Commit = {
+	operation: Operation?,
+	discarded: { Operation },
+}
+
+function BuildHistory.commitUndo(history: History): Commit
 	local operation = table.remove(history.undoStack)
 	if operation == nil then
-		return nil
+		return { operation = nil, discarded = {} }
 	end
 	table.insert(history.redoStack, operation)
-	trim(history.redoStack)
+	local discarded = trim(history.redoStack)
 	history.sequence += 1
-	return operation
+	return { operation = operation, discarded = discarded }
 end
 
 -- Moves the head of the redo stack back onto the undo stack.
-function BuildHistory.commitRedo(history: History): Operation?
+function BuildHistory.commitRedo(history: History): Commit
 	local operation = table.remove(history.redoStack)
 	if operation == nil then
-		return nil
+		return { operation = nil, discarded = {} }
 	end
 	table.insert(history.undoStack, operation)
-	trim(history.undoStack)
+	local discarded = trim(history.undoStack)
 	history.sequence += 1
-	return operation
+	return { operation = operation, discarded = discarded }
 end
 
 -- The inverse of an operation, expressed as a normal operation record.

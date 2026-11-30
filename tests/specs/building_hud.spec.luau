@@ -135,5 +135,125 @@ return function(dm, describe, expect)
 			hud:destroy()
 			holder:Destroy()
 		end)
+
+		-- Touch accessibility: the per-building actions are the only way to move,
+		-- inspect or remove a building, so they must meet the 48 px minimum and must
+		-- not overlap each other or the card's text rows.
+		it("sizes owned-building controls to the minimum touch target", function()
+			local holder = dm.Instance.new("Folder", dm.workspace)
+			local calls = { move = 0, inspect = 0, remove = 0 }
+			local hud = hudModule.mount(holder, {
+				onOpen = function() end,
+				onSelect = function() end,
+				onRemove = function()
+					calls.remove += 1
+				end,
+				onMove = function()
+					calls.move += 1
+				end,
+				onInspect = function()
+					calls.inspect += 1
+				end,
+				onInspectAtPointer = function() end,
+				onRotate = function() end,
+				onConfirm = function() end,
+				onCancel = function() end,
+				onUndo = function() end,
+				onRedo = function() end,
+			})
+			local gui = holder:FindFirstChild("MCT_BuildingHud")
+			local minimum = hudModule.MIN_TOUCH_TARGET
+			expect.equal(minimum, 48, "the documented minimum touch target is 48 px")
+
+			hud:setState({
+				cityLayout = {
+					pieces = {
+						{ uid = 1, id = "courtyard_home", x = 0, z = 0, r = 0, tier = 1 },
+						{ uid = 2, id = "planter", x = 8, z = 0, r = 0, tier = 1 },
+					},
+					nextUid = 3,
+				},
+				unlockedBlueprints = {},
+				history = { undo = 2, redo = 0, sequence = 2 },
+			})
+			-- Owned cards live behind the "My City" category tab.
+			local myCity = nil
+			for _, child in gui.Catalogue.Categories:GetChildren() do
+				if child:IsA("TextButton") and child.Text == "My City" then
+					myCity = child
+				end
+			end
+			expect.truthy(myCity ~= nil, "My City tab missing")
+			myCity.MouseButton1Click:Fire()
+
+			local checked = 0
+			for _, card in gui.Catalogue.Blueprints:GetChildren() do
+				if string.sub(card.Name, 1, 6) == "Owned_" then
+					checked += 1
+					local cardHeight = card.Size.Y.Offset
+					local seen = {}
+					for _, child in card:GetChildren() do
+						if child:IsA("TextButton") then
+							-- Every action button meets the minimum target.
+							expect.truthy(
+								child.Size.Y.Offset >= minimum,
+								string.format(
+									"%s is %d px tall, needs %d",
+									child.Name,
+									child.Size.Y.Offset,
+									minimum
+								)
+							)
+							-- ...and is fully contained by the card.
+							expect.truthy(
+								child.Position.Y.Offset + child.Size.Y.Offset <= cardHeight,
+								child.Name .. " overflows the card"
+							)
+							table.insert(seen, child)
+						end
+					end
+					expect.equal(#seen, 3, "each card exposes MOVE, INFO and REMOVE")
+					-- The three actions share one row without overlapping: each starts at
+					-- or after the previous one ends.
+					table.sort(seen, function(a, b)
+						return a.Position.X.Scale < b.Position.X.Scale
+					end)
+					for index = 1, #seen - 1 do
+						local left = seen[index]
+						local right = seen[index + 1]
+						local leftEnd = left.Position.X.Scale + left.Size.X.Scale
+						expect.truthy(
+							leftEnd <= right.Position.X.Scale + 0.001,
+							string.format("%s overlaps %s", left.Name, right.Name)
+						)
+						-- Same row, so vertical extent is identical.
+						expect.equal(left.Position.Y.Offset, right.Position.Y.Offset)
+					end
+					-- No button may sit on top of the title/meta rows.
+					for _, child in seen do
+						expect.truthy(
+							child.Position.Y.Offset >= 26,
+							child.Name .. " overlaps the card's text rows"
+						)
+					end
+				end
+			end
+			expect.equal(checked, 2, "both owned buildings render a card")
+
+			-- The controls still route to their callbacks after the resize.
+			for _, card in gui.Catalogue.Blueprints:GetChildren() do
+				if card.Name == "Owned_1" then
+					for _, child in card:GetChildren() do
+						if child:IsA("TextButton") and child.Name == "MOVE" then
+							child.MouseButton1Click:Fire()
+						end
+					end
+				end
+			end
+			expect.equal(calls.move, 1, "the resized control must still work")
+
+			hud:destroy()
+			holder:Destroy()
+		end)
 	end)
 end
