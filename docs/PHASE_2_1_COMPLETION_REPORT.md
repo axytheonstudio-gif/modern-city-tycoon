@@ -94,6 +94,7 @@ Each row below is the run for **that exact commit**, not a later or earlier head
 | `5c1f8a3` | Report records this pass | run [46446213281](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46446213281) — all gates pass |
 | `971ce72` | Report records the documentation commit's run | run [46446361840](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46446361840) — all gates pass |
 | `61a9eb4` | Redo-overflow test replaced with reachable scenarios | run [46448392740](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46448392740) — all gates pass |
+| `f35a2da` | Report records the redo-overflow correction | run [46448599741](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46448599741) — all gates pass |
 
 Intermediate runs earlier on this branch (`46361479490` for the Selene finding and `46363775543` for the `luau-lsp` narrowing fixes) were each on an earlier head, not on `86385d3`, and are not evidence for this tree.
 
