@@ -75,7 +75,8 @@ No schema change was required: `cityLayout.pieces`, `nextUid` and `progression.u
 * Real Luau VM suite (Luau v739 via `@luau-rs/luau`): **82 passed, 0 failed** — up from 49 in Phase 2. All Phase 2 specs still pass.
 * New coverage: relocation planning (self-overlap, single-cell shifts, rotation in place, unlock, bounds, unknown uid, no caller mutation, agreement with Paddock `Layout.move`); bounded history (bounds, inverses, branch discard, peek/commit separation); information view-model (rotated footprint, malformed records, ordering); and transactional integration (move, rejected overlap, foreign uid, undo/redo of place and remove, symmetric move round-trip, stale sequence, empty stacks, required live session, failed-mutation rollback, retry after failure).
 * `python3 tools/verify_foundation.py` passes, including a new guard that keeps the optional local VM tooling out of `wally.toml`, `rokit.toml` and any addressed module source.
-* CI continues to run the pinned Lune/StyLua/Selene/Rojo/luau-lsp toolchain unchanged.
+* GitHub Actions run [46363775543](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46363775543) passes **every** gate on the final head: foundation/licence verification, pinned Rokit and Wally installs, StyLua, Selene (0 errors, 0 warnings), the Lune suite, both Rojo builds with the compiled-place security audit, and the Roblox-aware `luau-lsp` analysis.
+* CI continues to run the pinned Lune/StyLua/Selene/Rojo/luau-lsp toolchain unchanged; `.github/workflows/ci.yml` is byte-identical to the Phase 2 baseline.
 
 ## Changed files
 
