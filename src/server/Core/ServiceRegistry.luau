@@ -115,7 +115,10 @@ function ServiceRegistry.create(options: RegistryOptions?): Registry
 			if startFn ~= nil then
 				local targetSvc = svc
 				spawnTask(function()
-					local ok, err = pcall(startFn, targetSvc)
+					local ok, err = pcall(function(): any
+						startFn(targetSvc)
+						return nil
+					end)
 					if not ok then
 						warnFn(
 							string.format(

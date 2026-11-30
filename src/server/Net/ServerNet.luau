@@ -319,7 +319,7 @@ function ServerNet.fireClient(name: string, player: Player, ...: any)
 		string.format("[ServerNet] '%s' is not a ServerToClient RemoteEvent", name)
 	)
 	local remote = remoteEvents[name]
-	assert(remote ~= nil, "[ServerNet] ServerNet.init() must run before fireClient")
+	assert(remote, "[ServerNet] ServerNet.init() must run before fireClient")
 	remote:FireClient(player, ...)
 end
 
@@ -330,7 +330,7 @@ function ServerNet.fireAllClients(name: string, ...: any)
 		string.format("[ServerNet] '%s' is not a ServerToClient RemoteEvent", name)
 	)
 	local remote = remoteEvents[name]
-	assert(remote ~= nil, "[ServerNet] ServerNet.init() must run before fireAllClients")
+	assert(remote, "[ServerNet] ServerNet.init() must run before fireAllClients")
 	remote:FireAllClients(...)
 end
 
