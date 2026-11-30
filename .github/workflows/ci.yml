@@ -56,7 +56,19 @@ jobs:
             tests
 
       - name: Lint authored code (Selene)
-        run: selene src
+        run: |
+          set +e
+          output=$(selene src 2>&1)
+          status=$?
+          printf '%s\n' "$output"
+          if [ "$status" -ne 0 ]; then
+            while IFS= read -r line; do
+              line=${line//'%'/'%25'}
+              line=${line//$'\r'/'%0D'}
+              echo "::error::$line"
+            done <<< "$output"
+          fi
+          exit "$status"
 
       - name: Run headless automated specs (Lune)
         run: lune run tests/run
