@@ -70,7 +70,12 @@ jobs:
           exit "$status"
 
       - name: Run headless automated specs (Lune)
-        run: lune run tests/run
+        run: |
+          set -o pipefail
+          lune run tests/run | tee "$RUNNER_TEMP/lune-specs.log"
+          summary=$(grep 'Automated Specs Summary:' "$RUNNER_TEMP/lune-specs.log" | tail -1)
+          test -n "$summary"
+          echo "::notice::$summary"
 
       - name: Build Rojo place artifacts (Main + Isolated A-Chassis Sandbox)
         run: |

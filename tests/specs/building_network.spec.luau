@@ -69,6 +69,10 @@ return function(dm, describe, expect)
 				dispatcher:dispatchFunction("PlaceBuilding", a, "planter", 1, 0, 0).err,
 				"rate_limited"
 			)
+			expect.equal(
+				dispatcher:dispatchFunction("GetBuildingState", b, a.UserId).err,
+				"invalid_request"
+			)
 			local stateA = dispatcher:dispatchFunction("GetBuildingState", a).value.value
 			local stateB = dispatcher:dispatchFunction("GetBuildingState", b).value.value
 			expect.equal(#stateA.cityLayout.pieces, 1)

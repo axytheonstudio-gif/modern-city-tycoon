@@ -84,7 +84,7 @@ local function recoveryMessage(err: string?): string
 	if err == "invalid_saved_layout" then
 		return "Your saved city could not be validated. No buildings were removed; contact support."
 	elseif err == "restore_cleanup_failed" then
-		return "City recovery could not safely clean up. Please rejoin or contact support."
+		return "City recovery could not safely clean up this plot. Please contact support."
 	elseif err == "restore_retry_exhausted" then
 		return "City recovery limit reached. Please rejoin to try again or contact support."
 	elseif err == "restore_failed" or err == "restore_retry_later" then
