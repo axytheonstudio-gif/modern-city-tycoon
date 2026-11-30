@@ -65,7 +65,15 @@ jobs:
             output=${output//'%'/'%25'}
             output=${output//$'\r'/'%0D'}
             output=${output//$'\n'/'%0A'}
-            echo "::error::$output"
+            # TEMP DIAGNOSTIC: split into 8 chunks so the full report is visible as
+            # warnings, since API log download is unavailable. Reverted immediately.
+            for i in {1..8}; do
+              [ -n "$output" ] || break
+              chunk=${output:0:2400}
+              output=${output:2400}
+              echo "::warning::Part $i: $chunk"
+            done
+            echo "::error::Selene lint failed"
           fi
           exit "$status"
 
