@@ -72,11 +72,67 @@ No schema change was required: `cityLayout.pieces`, `nextUid` and `progression.u
 
 ## Automated verification
 
-* Real Luau VM suite (Luau v739 via `@luau-rs/luau`): **82 passed, 0 failed** — up from 49 in Phase 2. All Phase 2 specs still pass.
+* Real Luau VM suite (Luau v739 via `@luau-rs/luau`): **90 passed, 0 failed** — up from 49 in Phase 2 and 82 before the correctness review. All Phase 2 specs still pass.
 * New coverage: relocation planning (self-overlap, single-cell shifts, rotation in place, unlock, bounds, unknown uid, no caller mutation, agreement with Paddock `Layout.move`); bounded history (bounds, inverses, branch discard, peek/commit separation); information view-model (rotated footprint, malformed records, ordering); and transactional integration (move, rejected overlap, foreign uid, undo/redo of place and remove, symmetric move round-trip, stale sequence, empty stacks, required live session, failed-mutation rollback, retry after failure).
 * `python3 tools/verify_foundation.py` passes, including a new guard that keeps the optional local VM tooling out of `wally.toml`, `rokit.toml` and any addressed module source.
-* GitHub Actions run [46363775543](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46363775543) passes **every** gate on the final head: foundation/licence verification, pinned Rokit and Wally installs, StyLua, Selene (0 errors, 0 warnings), the Lune suite, both Rojo builds with the compiled-place security audit, and the Roblox-aware `luau-lsp` analysis.
-* CI continues to run the pinned Lune/StyLua/Selene/Rojo/luau-lsp toolchain unchanged; `.github/workflows/ci.yml` is byte-identical to the Phase 2 baseline.
+* CI runs the pinned Lune/StyLua/Selene/Rojo/luau-lsp toolchain unchanged; `.github/workflows/ci.yml` is byte-identical to the Phase 2 baseline.
+
+### CI result per commit
+
+Each row below is the run for **that exact commit**, not a later or earlier head. See *"Correction: correctness review"* for why this distinction is recorded explicitly.
+
+| Commit | Purpose | CI |
+| --- | --- | --- |
+| `86385d3` | Phase 2.1 feature (after formatting and analysis fixes) | run [46364179196](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46364179196) — all gates pass |
+| `68f4a14` | Correctness review: rollback lifecycle and client history sync | see *"Regression-fix verification"* below |
+
+Intermediate runs earlier on this branch (`46361479490` for the Selene finding and `46363775543` for the `luau-lsp` narrowing fixes) were each on an earlier head, not on `86385d3`, and are not evidence for this tree.
+
+## Correction: correctness review
+
+A review of the merged Phase 2.1 work found two real defects. Both are fixed here; this section records what was wrong, what changed and how it is covered. Nothing in this section was tested interactively — see *Remaining work*.
+
+### Defect 1 — a failed rollback could leave a destroyed model mapped
+
+**Root cause.** `applyHistoryOperation` staged a prepared model but only remembered *that* it had staged one, not whether the operation had *created* it or merely *reused* an existing instance. `rollback` then destroyed an attached model on failure and returned, without clearing `session.models[uid]`. The dead instance therefore stayed reachable, and the documented "a failed undo consumes nothing, retry it" behaviour would have re-attached a destroyed model. Attachment state was also assumed rather than known: after a committed removal the instance is alive but *detached*, so "reused" did not imply "was attached".
+
+**Correction.** Staging now records a `ModelState` (`created`, `wasAttached`, `mapped`) per operation, and attachment is tracked explicitly in an `attachedModels` ledger fed by every `attach`/`detach`/`destroy`. `rollback` now:
+
+* destroys a model the operation created and clears the mapping **only if it still points at that exact instance**;
+* restores a reused model to its prior attachment state instead of destroying it;
+* detaches a reused model that was detached before the operation;
+* destroys and unmaps anything it can neither restore nor detach, and the caller quarantines the plot and fails explicitly (`restore_cleanup_failed`) rather than continuing with inconsistent references.
+
+A separate ledger records instances whose destruction failed, and `ensureModel` refuses to hand one back — it replaces the mapping and builds a fresh model instead. `remove()` now detaches and keeps the instance mapped so undo/redo reuse it; renderers without `detach` still destroy on commit and rebuild on undo, which is stated in the test.
+
+### Defect 2 — the client kept a stale history
+
+**Root cause.** The server already returned `history` on every successful mutation, but the client read only the domain `value` and discarded it. `state.history` was therefore whatever the last full `GetBuildingState` refresh produced, so an Undo pressed immediately after a mutation echoed an old `sequence` and was refused as `history_changed`. The HUD had the same problem: counts only moved on a full refresh, and an empty stack still dispatched a request.
+
+**Correction.** `readDomain` now surfaces the server-reported history, and `applyHistory` applies it after every successful place, move, removal, undo and redo. The HUD count and sequence update immediately (`hud:setHistory`), so the next Undo echoes the latest server sequence. Undo/redo refuse locally when the matching count is zero and the HUD now always renders the count, so an empty stack reads as `UNDO (0)` instead of looking merely unformatted. This is display and request state only: the server still decides what an undo targets, still validates `expectedSequence`, and still rejects stale values.
+
+### Regression-fix verification
+
+* Full suite: **90 passed, 0 failed** (82 before this review; 8 new specs, one existing spec narrowed and hardened).
+* Every new test was run against the **pre-fix** code and observed to fail, then against the fix and observed to pass, so none of them is vacuous.
+* The fake renderers in `building_transactions.spec.luau` and `building_manage.spec.luau` now fail `attach()`, `detach()` and `move()` on a destroyed model, matching `Instance` lifecycle instead of silently accepting reuse.
+* `python3 tools/verify_foundation.py` and the pinned StyLua 2.6.0 check over the full CI file set pass locally.
+* **CI run for `68f4a14`:** see the note at the end of this section; it is recorded with its own run id and exact SHA so no earlier run is implied to have tested this tree.
+
+### Defect coverage map
+
+| Reviewed requirement | Test |
+| --- | --- |
+| Failed undo of a removal, then a successful retry | *retries a failed undo of a removal without rebuilding the model* |
+| Created models removed from the session map after a failed rollback | *never reuses a destroyed instance after a failed placement rollback* |
+| Reused detached models restored after a failed rollback | *destroys only the model a failed undo created and forgets its mapping* |
+| Destroyed references never reused | *never reuses a destroyed instance…*, plus the hardened fixtures |
+| Failed undo of a placement keeps consistent model state | *destroys only the model a failed undo created…* |
+| Failed undo of a move keeps consistent model state | *keeps the model consistent when a move undo cannot commit* |
+| Immediate Undo after place / move / removal | *keeps history, counts and sequence in step after every mutation* |
+| Correct counts and sequence after every mutation | same spec, plus the HUD spec |
+| Stale-sequence rejection still works | *refuses stale sequences and empty stacks* (unchanged) |
+| Unavailable undo/redo is refused and shown | *renders history counts and blocks unavailable undo and redo* |
 
 ## Changed files
 

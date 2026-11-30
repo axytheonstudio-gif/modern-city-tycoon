@@ -116,7 +116,6 @@ function BuildingTransactions.create(options: Options): any
 	-- returns detached models, so an unknown model is treated as detached. Tracking
 	-- this explicitly (instead of assuming "reused means attached") is what lets a
 	-- rollback restore the exact pre-operation state of a reused model.
-	local attachedModels: { [PreparedModel]: boolean } = setmetatable({}, { __mode = "k" }) :: any
 
 	local function isAttached(model: PreparedModel): boolean
 		return attachedModels[model] == true
