@@ -32,7 +32,8 @@ return function(dm, describe, expect)
 		end)
 
 		it("uses unrotated dimensions and a 0° label when the building is not turned", function()
-			local described = info.describe({ uid = 1, id = "planter", x = 0, z = 0, r = 0, tier = 1 })
+			local described =
+				info.describe({ uid = 1, id = "planter", x = 0, z = 0, r = 0, tier = 1 })
 			expect.equal(described.width, 1)
 			expect.equal(described.depth, 1)
 			expect.equal(described.rotationLabel, "0°")
@@ -42,13 +43,31 @@ return function(dm, describe, expect)
 		it("rejects malformed or unattributable records instead of rendering them", function()
 			expect.equal(info.describe(nil), nil)
 			expect.equal(info.describe("planter"), nil)
-			expect.equal(info.describe({ uid = 0, id = "planter", x = 0, z = 0, r = 0, tier = 1 }), nil)
-			expect.equal(info.describe({ uid = 1, id = "forged", x = 0, z = 0, r = 0, tier = 1 }), nil)
-			expect.equal(info.describe({ uid = 1, id = "planter", x = 24, z = 0, r = 0, tier = 1 }), nil)
-			expect.equal(info.describe({ uid = 1, id = "planter", x = 0, z = 0, r = 4, tier = 1 }), nil)
-			expect.equal(info.describe({ uid = 1, id = "planter", x = 0, z = 0, r = 0, tier = 0 }), nil)
+			expect.equal(
+				info.describe({ uid = 0, id = "planter", x = 0, z = 0, r = 0, tier = 1 }),
+				nil
+			)
+			expect.equal(
+				info.describe({ uid = 1, id = "forged", x = 0, z = 0, r = 0, tier = 1 }),
+				nil
+			)
+			expect.equal(
+				info.describe({ uid = 1, id = "planter", x = 24, z = 0, r = 0, tier = 1 }),
+				nil
+			)
+			expect.equal(
+				info.describe({ uid = 1, id = "planter", x = 0, z = 0, r = 4, tier = 1 }),
+				nil
+			)
+			expect.equal(
+				info.describe({ uid = 1, id = "planter", x = 0, z = 0, r = 0, tier = 0 }),
+				nil
+			)
 			-- planter declares maxTier = 1, so a tier 2 record is not a real building.
-			expect.equal(info.describe({ uid = 1, id = "planter", x = 0, z = 0, r = 0, tier = 2 }), nil)
+			expect.equal(
+				info.describe({ uid = 1, id = "planter", x = 0, z = 0, r = 0, tier = 2 }),
+				nil
+			)
 		end)
 
 		it("lists owned buildings sorted by uid and skips bad entries", function()

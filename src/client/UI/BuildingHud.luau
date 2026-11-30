@@ -112,7 +112,8 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 	panel.Parent = gui
 	corner(panel, 12)
 
-	local title = label(panel, "BUILD YOUR CITY", UDim2.new(1, -100, 0, 32), UDim2.fromOffset(16, 10))
+	local title =
+		label(panel, "BUILD YOUR CITY", UDim2.new(1, -100, 0, 32), UDim2.fromOffset(16, 10))
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 18
 	local close = button(panel, "CLOSE", UDim2.fromOffset(72, 48), UDim2.new(1, -84, 0, 8))
@@ -154,8 +155,12 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 	list.Padding = UDim.new(0, 8)
 	list.SortOrder = Enum.SortOrder.LayoutOrder
 	list.Parent = scroll
-	local status =
-		label(panel, "Select a blueprint to begin.", UDim2.new(1, -32, 0, 32), UDim2.new(0, 16, 1, -38))
+	local status = label(
+		panel,
+		"Select a blueprint to begin.",
+		UDim2.new(1, -32, 0, 32),
+		UDim2.new(0, 16, 1, -38)
+	)
 	status.TextColor3 = palette.TextMuted
 	status.TextSize = 12
 	status.TextWrapped = true
@@ -184,7 +189,8 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 	toolbar.Visible = false
 	toolbar.Parent = gui
 	corner(toolbar, 12)
-	local hint = label(toolbar, "Aim at your plot", UDim2.new(1, -24, 0, 28), UDim2.fromOffset(12, 6))
+	local hint =
+		label(toolbar, "Aim at your plot", UDim2.new(1, -24, 0, 28), UDim2.fromOffset(12, 6))
 	hint.TextXAlignment = Enum.TextXAlignment.Center
 	hint.TextWrapped = true
 	local left = button(toolbar, "Q  ↶", UDim2.new(0.19, -4, 0, 48), UDim2.new(0.01, 0, 0, 38))
@@ -371,7 +377,8 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 			for _, def in Catalog.list() do
 				if def.category == currentCategory then
 					local blueprintId = def.id
-					local unlocked = state ~= nil and Catalog.isUnlocked(def, state.unlockedBlueprints)
+					local unlocked = state ~= nil
+						and Catalog.isUnlocked(def, state.unlockedBlueprints)
 					local text = string.format(
 						"%s  ·  %d × %d cells\n%s\n%s",
 						def.name,
@@ -380,7 +387,8 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 						def.description,
 						if unlocked then "SELECT BLUEPRINT" else "LOCKED / LOADING"
 					)
-					local card = button(scroll, text, UDim2.new(1, -8, 0, 90), UDim2.fromOffset(0, 0))
+					local card =
+						button(scroll, text, UDim2.new(1, -8, 0, 90), UDim2.fromOffset(0, 0))
 					card.TextWrapped = true
 					card.TextSize = 13
 					card.TextColor3 = if unlocked then palette.TextPrimary else palette.TextMuted

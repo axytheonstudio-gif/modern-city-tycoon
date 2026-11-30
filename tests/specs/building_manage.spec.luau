@@ -243,7 +243,10 @@ return function(dm, describe, expect)
 			expect.equal(stale.err, "history_changed")
 			-- Non-numeric and negative sequences are refused too.
 			expect.equal(coordinator:undo(player, "1").err, "history_changed")
-			expect.equal(coordinator:undo(player, placed.history.sequence + 5).err, "history_changed")
+			expect.equal(
+				coordinator:undo(player, placed.history.sequence + 5).err,
+				"history_changed"
+			)
 			-- Redo with nothing to redo.
 			expect.equal(coordinator:redo(player, placed.history.sequence).err, "nothing_to_redo")
 			-- Undo works at the current sequence, then the stack is empty.

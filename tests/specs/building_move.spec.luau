@@ -92,10 +92,16 @@ return function(dm, describe, expect)
 			expect.equal(layout:get(1).x, 0)
 			expect.truthy(layout:move(1, 0, 0, 1))
 			expect.equal(layout:get(1).r, 1)
-			local _, planErr = movePlan.plan(profile({
-				{ uid = 1, id = "courtyard_home", x = 0, z = 0, r = 0, tier = 1 },
-				{ uid = 2, id = "courtyard_home", x = 8, z = 0, r = 0, tier = 1 },
-			}, 3), 1, 8, 0, 1)
+			local _, planErr = movePlan.plan(
+				profile({
+					{ uid = 1, id = "courtyard_home", x = 0, z = 0, r = 0, tier = 1 },
+					{ uid = 2, id = "courtyard_home", x = 8, z = 0, r = 0, tier = 1 },
+				}, 3),
+				1,
+				8,
+				0,
+				1
+			)
 			expect.equal(planErr, "overlap")
 		end)
 
@@ -104,7 +110,8 @@ return function(dm, describe, expect)
 			for index = 0, 63 do
 				local x = (index % 8) * 3
 				local z = math.floor(index / 8) * 3
-				pieces[index + 1] = { uid = index + 1, id = "planter", x = x, z = z, r = 0, tier = 1 }
+				pieces[index + 1] =
+					{ uid = index + 1, id = "planter", x = x, z = z, r = 0, tier = 1 }
 			end
 			local layout = placement.buildLayout(pieces)
 			expect.truthy(layout ~= nil)

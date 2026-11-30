@@ -293,7 +293,12 @@ local function inspectAtPointer()
 		local def = Catalog.get(piece.id)
 		if def ~= nil then
 			local fw, fd = Grid.footprint(def.width, def.depth, piece.r)
-			if cellX >= piece.x and cellX < piece.x + fw and cellZ >= piece.z and cellZ < piece.z + fd then
+			if
+				cellX >= piece.x
+				and cellX < piece.x + fw
+				and cellZ >= piece.z
+				and cellZ < piece.z + fd
+			then
 				inspect(piece.uid)
 				return
 			end
@@ -308,7 +313,8 @@ local function historyAction(endpoint: string, label: string)
 	end
 	historyBusy = true
 	busy = true
-	local sequence = if type(state.history) == "table" and type(state.history.sequence) == "number"
+	local sequence = if type(state.history) == "table"
+			and type(state.history.sequence) == "number"
 		then state.history.sequence
 		else 0
 	task.spawn(function()

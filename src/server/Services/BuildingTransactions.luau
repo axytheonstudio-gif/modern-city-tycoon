@@ -352,7 +352,13 @@ function BuildingTransactions.create(options: Options): any
 				for index, piece in draft.cityLayout.pieces do
 					if piece.uid == uid then
 						-- Capture before removal so undo restores the exact original record.
-						removed = { id = piece.id, x = piece.x, z = piece.z, r = piece.r, tier = piece.tier }
+						removed = {
+							id = piece.id,
+							x = piece.x,
+							z = piece.z,
+							r = piece.r,
+							tier = piece.tier,
+						}
 						table.remove(draft.cityLayout.pieces, index)
 						return
 					end
@@ -429,14 +435,7 @@ function BuildingTransactions.create(options: Options): any
 
 	-- Relocates an owned building. Ownership, the record identity, the footprint and
 	-- occupancy are all re-derived server-side inside the profile mutation.
-	function coordinator.move(
-		_self: any,
-		player: Player,
-		uid: any,
-		x: any,
-		z: any,
-		r: any
-	): any
+	function coordinator.move(_self: any, player: Player, uid: any, x: any, z: any, r: any): any
 		local session, guardErr = acquire(player)
 		if session == nil then
 			return { ok = false, err = guardErr }
@@ -607,8 +606,13 @@ function BuildingTransactions.create(options: Options): any
 			-- A relocation needs no staging: the record is revalidated from the draft and
 			-- the existing model is moved only after the profile commits.
 			if session.models[operation.uid] == nil then
-				local reference =
-					MovePlan.plan(data.getSnapshot(player), operation.uid, operation.x, operation.z, operation.r)
+				local reference = MovePlan.plan(
+					data.getSnapshot(player),
+					operation.uid,
+					operation.x,
+					operation.z,
+					operation.r
+				)
 				if reference == nil then
 					return false, "layout_changed"
 				end
