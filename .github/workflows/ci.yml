@@ -39,6 +39,7 @@ jobs:
       - name: Check formatting (StyLua)
         run: |
           stylua --check \
+            src/shared/Buildings \
             src/shared/Core \
             src/shared/Data \
             src/shared/Net \
