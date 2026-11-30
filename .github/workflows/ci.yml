@@ -78,3 +78,27 @@ jobs:
           rojo build default.project.json -o build/modern-city-tycoon.rbxlx
           rojo build achassis-sandbox.project.json -o build/achassis-sandbox.rbxlx
           python3 tools/verify_rbxlx.py
+
+      # Temporary diagnostic: Roblox-aware Luau analysis (MIT luau-lsp 1.70.1).
+      - name: Roblox-aware Luau analysis diagnostic
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          gh release download 1.70.1 -R JohnnyMorganz/luau-lsp -p 'luau-lsp-linux-x86_64.zip' -D "$RUNNER_TEMP"
+          echo '1a2ea1ae4f98f8946cefd970a4b54853e11ab4775e6932faa7f60cf920346567  '"$RUNNER_TEMP"'/luau-lsp-linux-x86_64.zip' | sha256sum -c -
+          unzip -o "$RUNNER_TEMP/luau-lsp-linux-x86_64.zip" -d "$RUNNER_TEMP/luau-lsp"
+          curl -fsSL 'https://github.com/JohnnyMorganz/luau-lsp/raw/cbf2285d7d67af2dc4cb104a8155a9cd07687db9/scripts/globalTypes.d.luau' -o "$RUNNER_TEMP/roblox-types.d.luau"
+          rojo sourcemap default.project.json -o "$RUNNER_TEMP/sourcemap.json"
+          set +e
+          output=$("$RUNNER_TEMP/luau-lsp/luau-lsp" analyze --platform=roblox --definitions="$RUNNER_TEMP/roblox-types.d.luau" --sourcemap="$RUNNER_TEMP/sourcemap.json" --ignore='**/Vendor/**' src 2>&1)
+          status=$?
+          printf '%s\n' "$output"
+          if [ "$status" -ne 0 ]; then
+            output=${output//'%'/'%25'}
+            output=${output//$'\r'/'%0D'}
+            output=${output//$'\n'/'%0A'}
+            echo "::warning::$output"
+          fi
+          exit "$status"
