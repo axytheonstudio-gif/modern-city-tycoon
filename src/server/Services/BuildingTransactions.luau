@@ -10,10 +10,12 @@ local MovePlan = require(Shared.Buildings.MovePlan)
 local PlacementPlan = require(Shared.Buildings.PlacementPlan)
 
 export type PreparedModel = {
-	attach: (self: PreparedModel) -> (),
-	destroy: (self: PreparedModel) -> (),
-	-- Optional: relocate an already-attached model in place. Never yields.
-	move: ((self: PreparedModel, record: any) -> ())?,
+	attach: (self: any) -> (),
+	destroy: (self: any) -> (),
+	-- Detach keeps the instance alive for redo; destroy is for rollback and release.
+	detach: ((self: any) -> ())?,
+	-- Relocate an already-attached model in place. Never yields.
+	move: ((self: any, record: any) -> ())?,
 }
 export type Renderer = {
 	prepare: (self: Renderer, plotId: string, record: any) -> PreparedModel,
@@ -487,9 +489,10 @@ function BuildingTransactions.create(options: Options): any
 		if not callOk or type(result) ~= "table" or result.ok ~= true then
 			return { ok = false, err = domainErr or "mutation_failed" }
 		end
-		if model ~= nil and model.move ~= nil then
+		local relocate = if model ~= nil then model.move else nil
+		if model ~= nil and relocate ~= nil then
 			local moveOk = pcall(function()
-				model:move(record)
+				relocate(model, record)
 			end)
 			if not moveOk then
 				-- Profile committed but the world could not follow: quarantine rather than
@@ -536,8 +539,9 @@ function BuildingTransactions.create(options: Options): any
 			end
 			if stagedDetached then
 				-- Re-attach the model that was detached for a reversible removal.
+				local target = stagedModel
 				local reattached = pcall(function()
-					stagedModel:attach()
+					target:attach()
 				end)
 				if reattached then
 					return true
@@ -588,9 +592,10 @@ function BuildingTransactions.create(options: Options): any
 			local model = session.models[operation.uid]
 			if model ~= nil then
 				stagedModel = model
-				if model.detach ~= nil then
+				local detachFn = model.detach
+				if detachFn ~= nil then
 					local ok = pcall(function()
-						model:detach()
+						detachFn(model)
 					end)
 					if not ok then
 						return false, "render_failed"
@@ -718,9 +723,10 @@ function BuildingTransactions.create(options: Options): any
 			end
 		else
 			local model = session.models[operation.uid]
-			if model ~= nil and model.move ~= nil and committed ~= nil then
+			local relocate = if model ~= nil then model.move else nil
+			if model ~= nil and relocate ~= nil and committed ~= nil then
 				local moveOk = pcall(function()
-					model:move(committed)
+					relocate(model, committed)
 				end)
 				if not moveOk then
 					-- The profile already changed; the plot is quarantined rather than left
