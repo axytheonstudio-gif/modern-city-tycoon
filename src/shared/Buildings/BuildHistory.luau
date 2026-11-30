@@ -48,7 +48,11 @@ end
 local function trim(stack: { Operation }): { Operation }
 	local evicted = {}
 	while #stack > BuildHistory.MAX_DEPTH do
-		table.insert(evicted, table.remove(stack, 1))
+		-- The guard above guarantees an entry is present; the assert narrows the
+		-- optional return of table.remove for the analyzer instead of casting.
+		local removed = table.remove(stack, 1)
+		assert(removed ~= nil, "trim removed from a non-empty stack")
+		table.insert(evicted, removed)
 	end
 	return evicted
 end
