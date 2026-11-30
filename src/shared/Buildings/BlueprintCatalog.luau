@@ -76,8 +76,8 @@ function Catalog.validate(def: any): (boolean, string?)
 	return true, nil
 end
 
--- No prices or incomes are defined pending an approved economy design. Model keys are
--- not asset IDs, and do not imply that the procedural models have been implemented.
+-- No prices or incomes are defined pending an approved economy design. Model keys
+-- identify original procedural builders, not external asset IDs.
 local definitions: { Blueprint } = {
 	{
 		id = "courtyard_home",

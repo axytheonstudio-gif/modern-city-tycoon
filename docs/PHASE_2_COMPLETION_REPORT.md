@@ -1,72 +1,66 @@
-# Phase 2 status report — INCOMPLETE / NOT READY FOR PR
+# Phase 2 — Building Placement & Blueprints
 
 **Project:** AXYTHEON — Modern City Tycoon
 **Branch:** `arena/30408ded-modern-city-tycoon`
-**Base:** `eaf03e10d1e03d926d4d5b1d14c04a281e85ea73`, the latest `origin/main` as fetched on 2026-11-30. GitHub identifies it as the merge of PR #1, with parents `c901823ac23a9bb1d39e3862657ee43a3f97502f` and `da5999f55216f25e3a96c0eb6a84195f12c0c838`. The checkout is shallow; the parent information was verified using the GitHub API.
+**Base:** `eaf03e10d1e03d926d4d5b1d14c04a281e85ea73` (main, merge of PR #1)
+**Status:** Implemented and headlessly verified; interactive Roblox acceptance testing remains outstanding. No publication or merge.
 
-This is a work-in-progress report, not a claim of Phase 2 completion. No placement functionality is exposed to players. No PR has been opened because the requested pre-PR gates and implementation are incomplete.
+## Features and architecture
 
-## 1. Implemented features
+A frozen, validated catalogue describes blueprint metadata, footprint, height, rotation, unlock defaults, per-type limits, optional cost and tier. `PlacementPlan` validates saved records and computes legal placements using the existing Paddock grid and occupancy. The original procedural buildings and translucent local previews are built by `BuildingModels`; their pivot and footprint use the shared plot/grid coordinates. There are eight world-aligned 96 × 96 stud plots, 4-stud cells and a 24 × 24 grid.
 
-An unconnected, data-driven blueprint catalogue and a pure placement-preflight module have been added. The latter returns a proposed record without changing the profile, validates saved layouts fail-closed, and uses the existing Paddock layout occupancy rules. These are groundwork, not an end-to-end building system.
+`BuildingService` follows DataService and PlotService in lifecycle priority. Its `BuildingTransactions` coordinator uses the assigned plot, profile snapshots and validated `DataService.mutate`; `BuildingRenderer` stages detached models, then attaches them under the server-owned plot model. It restores valid layouts after profile/plot readiness and removes session models on profile release/player departure. Existing architecture and ProfileStore are retained. The only foundation edits outside integration are strict-type refinements: protected-call wrappers preserve error isolation, typed logging/spawn wrappers and optional event assertions preserve networking/registry behavior.
 
-## 2. Architecture and service changes
+The native `BuildingHud` and `BuildingController` expose category browsing, locked entries, placement toolbar, preview validity and confirmed removal. PC: select a blueprint, move the mouse over the plot, Q/E rotate, click to place, Escape/right-click cancel. Touch: select, tap/drag on the plot to aim, use on-screen rotate/place/cancel. Removal requires a second press within five seconds. Server errors are surfaced; reopening Build retries state loading. Actual usability, visuals and touch feel require Studio/device testing.
 
-No existing service, schema, networking endpoint, bootstrap, or wallet was changed. `BlueprintCatalog` and `PlacementPlan` are shared modules and are **not** authorization or transaction boundaries. A future server implementation must enforce ownership, rate limiting, concurrency, pricing and persistence independently. CI formatting coverage now includes `src/shared/Buildings`.
+## Catalogue
 
-## 3. Blueprint catalogue
+| Blueprint | Category | Footprint (cells) | Height (studs) | Default |
+| --- | --- | --- | --- | --- |
+| Courtyard Home | Residential | 5 × 4 | 18 | unlocked |
+| Corner Studio | Commercial | 4 × 3 | 16 | unlocked |
+| Urban Workshop | Industrial | 5 × 3 | 20 | locked |
+| City Planter | Decorations | 1 × 1 | 4 | unlocked |
 
-Metadata prototypes cover Courtyard Home, Corner Studio, Urban Workshop and City Planter, spanning the four requested categories. Definitions contain dimensions, height, rotation, unlock defaults, maximum count, optional cost and future tier information; validation rejects invalid configurations. These are design metadata only: their model keys do not refer to implemented models or assets. All costs are unset, not zero; approved economy values and transaction behavior remain undecided.
+All four rotate in quarter turns and currently have tier 1 and a per-type limit of 64; the total provisional cap is 64 buildings per plot. Stored unlock flags can unlock the workshop; no progression/unlock-grant system is added. Models are original procedural geometry, not imported assets. Dimensions, limits and aesthetic polish are provisional and should be evaluated in Studio.
 
-## 4. Placement workflow
+## Authority, validation and failure handling
 
-Not implemented. There is no catalogue UI, client placement mode, ghost, controls, server endpoint, model builder, removal, or success/failure feedback. The pure planner accepts integer corner cells and quarter turns and uses a 24 × 24 Paddock layout. It does not perform snapping itself; the existing Paddock Grid supplies the shared coordinate math.
+Clients submit only a blueprint identifier, integer corner cell and quarter-turn, or the server-generated UID for removal. `ServerNet` validates endpoint/direction, argument count and type/ranges, applies per-player token buckets and rejects concurrent invokes per endpoint. The server independently verifies loaded profile, assigned plot and owner, catalogue entry, unlock, bounds, rotated footprint, occupancy, count, UID and current layout, and replans inside the profile mutation. Adjacent footprints are allowed. The client never supplies trusted model, dimensions, plot owner, validity, cost, currency or generated ID. State snapshots are owner-specific.
 
-## 5. Security validation
+The coordinator serializes operations per player and stages model creation; failed preparation, mutation or validation cleans up staged models and does not commit the profile draft. Restoration rejects an invalid layout as a whole without dropping records. Lifecycle/ownership checks and session epochs guard restoration/release. Cleanup errors are logged; catastrophic engine/model destruction failures cannot be made atomic across Roblox instances and profile memory.
 
-The planning module checks catalogue lookup, unlocks, cell bounds, rotation, occupied cells, per-blueprint limits, a provisional 64-building cap and saved-layout integrity. It does not validate a player's plot ownership, client payload contract, rate limit, prices or currency; **it must not be used alone to authorize a placement**. Existing `ServerNet` and plot ownership checks remain unchanged and are not wired to this code. The cap is a provisional engineering safeguard, not a tested production capacity decision.
+## Persistence and economy
 
-## 6. Persistence implementation
+The existing version-2 `cityLayout.pieces` (`uid`, `id`, `x`, `z`, `r`, `tier`), `nextUid` and `progression.unlockedBlueprints` are reused without destructive migration. Other profile fields are preserved, including progression, garage, plot preferences and receipts. Building placement/removal changes the active ProfileStore session via `DataService.mutate`; restoration reads the loaded profile. This is **not a synchronous durable DataStore acknowledgment**; autosave, session-end and failure behavior require live testing.
 
-No placement persistence or restoration is implemented. The existing `cityLayout`, `nextUid` and unlock fields are reused in planning without migration. The planner reads but never mutates a profile; it rejects unsupported, duplicate, overlapping, malformed or over-limit stored layouts instead of discarding records. A future server transaction must recompute the plan and allocate IDs inside a non-yielding `DataService.mutate`, avoid partial world/profile state and handle session release and restoration. `DataService.mutate` validates and commits to the active in-memory ProfileStore session; it is **not** an immediate durable DataStore acknowledgment. Autosave/session-end failure semantics and any player-facing save guarantees require explicit design and live verification.
+Economy is explicitly disabled. Prices are unset, not invented zero-cost prices; placements with a configured price or an enabled economy are rejected until an approved server-side transactional economy interface exists. No starter cash, wallet, income, refunds, jobs or monetization were introduced. Removal has no refund.
 
-## 7. Performance considerations
+## Performance
 
-Planning currently rebuilds plot-local occupancy from the profile on each call; no world-wide scan is performed, but this is not yet a maintained occupancy cache. Models, preview cleanup, streaming, concurrent mutations, instance budgets and restoration latency have not been implemented or measured. All saved records, including unknown future or legacy blueprint IDs, are preserved by rejecting the layout rather than silently deleting or rewriting it.
+Planning reconstructs per-plot occupancy from at most 64 records rather than scanning the world. Preview validity is cached until the cell, rotation, state or busy status changes. Server models are staged and cleaned up with the owning session. There are no measurements of rendering cost, replication, peak instance count, restoration latency or low-end mobile performance; profile these with populated plots before production.
 
-## 8. Automated test results
+## Automated verification
 
-- **Targeted Official Luau:** 5 new spec blocks passed, 0 failed. A locally built Official Luau CLI was used with a temporary adapter that replaced Roblox `script`-based require paths and supplied the test spec with minimal assertions. This is **not** a run of the complete Official Luau/Lune harness or the existing regression suite.
-- Tests cover catalogue and configuration checks, Paddock footprint orientations and plot dimensions, edge and overlap behavior, adjacency, malformed coordinates and rotation, unlocks, independent pure profiles, duplicate IDs and the provisional cap. They do **not** establish ownership security, server networking, persistence, player isolation, live multiplayer, or UI behavior.
-- `python3 tools/verify_foundation.py`: passed, including dependency whitelist and A-Chassis isolation.
-- Pinned StyLua 2.6.0: full authored-code check passed, including the new directory.
-- Strict Luau analysis of the catalogue alone: passed using a locally built current Official Luau analyzer and adapted require paths. Analysis of the planner plus its dependency did not pass: the current analyzer reported two type errors in the unchanged vendored Paddock `Layout.luau` around its `table.sort` comparator. The complete repository analysis was not verified.
-- Lune suite, Selene, both Rojo builds: not run successfully; executables and Wally-installed packages were unavailable. Attempting GitHub release download was blocked at `release-assets.githubusercontent.com`. The compiled-place security audit failed because the required build artifact did not exist; it did not audit a place.
+- GitHub Actions [run 46351652359](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46351652359), commit `77bde4b`, succeeded foundation/dependency verification, pinned Rokit tool installation and Wally install, full StyLua and Selene checks, Lune headless suite, both Rojo builds and compiled-place security audit. Its nonblocking Roblox-aware analysis diagnostic also exited successfully with no error annotations; it is being promoted to a required CI step on this branch. Check the latest PR run for final-head status.
+- Local Official Luau suite: **42 passed, 0 failed**, using an adapter for `script` requires and locally fetched package source snapshots with mocked Roblox; not equivalent to actual Studio. Local full pinned StyLua and `python3 tools/verify_foundation.py` passed. Full Lune, Selene, Rojo and compiled-place checks were performed in CI, not locally (release-asset download is blocked in this environment).
+- Headless tests exercise catalogue/unlocks, rotations, bounds/adjacency/overlap, malformed data, limits, ownership and foreign-player isolation, server remote validation/rate limits, rejoin, rollback, unrelated profile field preservation, procedural geometry/pivots, renderer, HUD and mouse/touch controller workflow through the server dispatcher. These are simulated, not live multiplayer or live DataStore tests.
+- Roblox-aware strict analysis uses CI-only `JohnnyMorganz/luau-lsp` 1.70.1 (MIT; SHA-256 verified release asset) with matching generated Roblox definitions pinned to commit `0382dc76ca9b73df3c8e7c9cd85a8dd493cbd0ae`, a Rojo sourcemap and vendored code excluded. The upstream project is maintained and supports Roblox analysis; it is tooling only, not a runtime dependency. No new runtime package was added. The non-Roblox local Official Luau analyzer alone cannot resolve Roblox globals/project requires.
 
-## 9. CI results
+## Changed files
 
-Not run for this work at the time of writing. Existing historical Phase 1 results do not constitute Phase 2 CI results.
+- `src/shared/Buildings/{BlueprintCatalog,PlacementPlan,BuildingModels}.luau`: definitions, planner and geometry.
+- `src/server/Services/{BuildingService,BuildingTransactions}.luau`, `src/server/World/BuildingRenderer.luau`, server bootstrap: lifecycle, secure mutations, rendering and remote wiring.
+- `src/client/{Controllers/BuildingController,UI/BuildingHud}.luau`, client bootstrap: placement and UI.
+- `src/shared/Net/Contract.luau`: validated rate-limited endpoints.
+- `src/{server/Core/ServiceRegistry,client/Core/ControllerRegistry,server/Net/ServerNet,server/Services/DataService,shared/Data/ProfileMigrations}.luau`: narrow strict analysis refinements; no intended behavior change.
+- `tests/harness.luau`, `tests/specs/building_*.spec.luau`: headless coverage and Roblox mocks.
+- `.github/workflows/ci.yml`: formatting coverage and pinned Roblox-aware analysis; this report.
 
-## 10. Changed-file summary
+## Remaining work and Studio test plan
 
-- `src/shared/Buildings/BlueprintCatalog.luau`: validated catalogue metadata.
-- `src/shared/Buildings/PlacementPlan.luau`: non-mutating Paddock-based preflight and saved-layout validation.
-- `tests/specs/building_plan.spec.luau`: focused planning specs.
-- `.github/workflows/ci.yml`: include new directory in StyLua gate.
-- `docs/PHASE_2_COMPLETION_REPORT.md`: this work-in-progress report.
+No interactive Roblox Studio, physical mobile device, multi-client server or live DataStore test was performed. Before release, test all eight plots with multiple players; reconnect/rejoin and real DataStore saves/failures; cross-player remote abuse; exact edge/overlap and all rotations; mouse, touch, camera/inset and UI interactions on varied screen sizes; streaming, disconnect during requests, ownership release and full-plot rendering/performance. Verify geometry and visual quality in Studio. Invalid legacy or future blueprint records fail restoration and require an explicit migration/recovery policy. Pricing, unlock progression, economy transactions and their values remain unimplemented by design.
 
-## 11. Known limitations
+## PR and commits
 
-The new code is not wired into gameplay and cannot place, restore, or remove buildings. The planner is advisory, does not handle cost, and must never be treated as authorization. Catalogue dimensions and unlock defaults are provisional. Build assets do not exist. No new dependencies were added to project manifests.
-
-## 12. Unfinished work
-
-Implement original procedural models; server-owned per-plot lifecycle and occupancy; secure rate-limited networking and ownership checks; validated non-yielding profile mutations, safe failure handling and restoration; removal; PC/mobile placement UI and ghost; appropriate client state synchronization; pricing/transaction policy without inventing values; comprehensive security, rollback, persistence and multiplayer tests; required full pre-PR toolchain and CI gates. Review the entire diff, then open (but do not merge) a PR only after the specified gates pass.
-
-## 13. Studio testing requirements
-
-No interactive Roblox Studio, mobile, multi-client or live DataStore testing was performed. After implementation, test all eight plots and rejoin restoration with multiple local clients, foreign-plot attempts, rotation and edge adjacency, mouse and touch controls, streaming, session release, save failure behavior, performance and visual quality. Live DataStore testing requires an appropriately configured test experience and should be recorded separately from headless tests.
-
-## 14. PR URL and commits
-
-PR: **not opened**. Foundation commit: `262d545` (`Add blueprint and placement planning foundations`). Report commit can be identified from branch history. Nothing has been merged or published.
+The branch contains the Phase 2 commits from `262d545` through `77bde4b` plus subsequent finalization commits; see Git history and the PR for the exact final head and CI. PR targets main and must remain unmerged pending review and the manual tests above. No experience was published.

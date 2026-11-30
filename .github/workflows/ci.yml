@@ -79,9 +79,8 @@ jobs:
           rojo build achassis-sandbox.project.json -o build/achassis-sandbox.rbxlx
           python3 tools/verify_rbxlx.py
 
-      # Temporary diagnostic: Roblox-aware Luau analysis (MIT luau-lsp 1.70.1).
-      - name: Roblox-aware Luau analysis diagnostic
-        continue-on-error: true
+      # Pinned MIT-licensed analyzer and matching Roblox definitions; CI-only tooling.
+      - name: Roblox-aware Luau analysis
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
