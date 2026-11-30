@@ -80,7 +80,7 @@ local function readDomain(response: any): (any?, string?)
 	return domain.value, nil
 end
 
-local function refresh()
+local function refresh(announce: boolean?)
 	if busy then
 		return
 	end
@@ -96,7 +96,9 @@ local function refresh()
 			return
 		end
 		setState(value)
-		message("Select a blueprint. Building costs are disabled in this prototype.")
+		if announce then
+			message("Select a blueprint. Building costs are disabled in this prototype.")
+		end
 	end)
 end
 
@@ -328,7 +330,9 @@ function BuildingController:Start()
 		return
 	end
 	hud = BuildingHud.mount(playerGui, {
-		onOpen = refresh,
+		onOpen = function()
+			refresh(true)
+		end,
 		onSelect = selectBlueprint,
 		onRemove = remove,
 		onRotate = rotate,

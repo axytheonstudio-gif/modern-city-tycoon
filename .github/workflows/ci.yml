@@ -89,7 +89,7 @@ jobs:
           gh release download 1.70.1 -R JohnnyMorganz/luau-lsp -p 'luau-lsp-linux-x86_64.zip' -D "$RUNNER_TEMP"
           echo '1a2ea1ae4f98f8946cefd970a4b54853e11ab4775e6932faa7f60cf920346567  '"$RUNNER_TEMP"'/luau-lsp-linux-x86_64.zip' | sha256sum -c -
           unzip -o "$RUNNER_TEMP/luau-lsp-linux-x86_64.zip" -d "$RUNNER_TEMP/luau-lsp"
-          curl -fsSL 'https://github.com/JohnnyMorganz/luau-lsp/raw/cbf2285d7d67af2dc4cb104a8155a9cd07687db9/scripts/globalTypes.d.luau' -o "$RUNNER_TEMP/roblox-types.d.luau"
+          gh api 'repos/JohnnyMorganz/luau-lsp/contents/scripts/globalTypes.d.luau?ref=0382dc76ca9b73df3c8e7c9cd85a8dd493cbd0ae' --jq .content | base64 -d > "$RUNNER_TEMP/roblox-types.d.luau"
           rojo sourcemap default.project.json -o "$RUNNER_TEMP/sourcemap.json"
           set +e
           output=$("$RUNNER_TEMP/luau-lsp/luau-lsp" analyze --platform=roblox --definitions="$RUNNER_TEMP/roblox-types.d.luau" --sourcemap="$RUNNER_TEMP/sourcemap.json" --ignore='**/Vendor/**' src 2>&1)

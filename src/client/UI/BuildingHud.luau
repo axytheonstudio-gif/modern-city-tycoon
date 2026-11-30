@@ -177,6 +177,7 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 				return
 			end
 			for _, piece in state.cityLayout.pieces do
+				local pieceUid = piece.uid
 				local def = Catalog.get(piece.id)
 				local name = if def ~= nil then def.name else piece.id
 				local card = button(
@@ -186,12 +187,13 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 					UDim2.fromOffset(0, 0)
 				)
 				card.MouseButton1Click:Connect(function()
-					callbacks.onRemove(piece.uid)
+					callbacks.onRemove(pieceUid)
 				end)
 			end
 		else
 			for _, def in Catalog.list() do
 				if def.category == currentCategory then
+					local blueprintId = def.id
 					local unlocked = state ~= nil
 						and Catalog.isUnlocked(def, state.unlockedBlueprints)
 					local text = string.format(
@@ -209,7 +211,7 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 					card.TextColor3 = if unlocked then palette.TextPrimary else palette.TextMuted
 					card.MouseButton1Click:Connect(function()
 						if unlocked then
-							callbacks.onSelect(def.id)
+							callbacks.onSelect(blueprintId)
 						end
 					end)
 				end
@@ -217,8 +219,9 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 		end
 	end
 	for i, tab in tabButtons do
+		local category = categoryKeys[i]
 		tab.MouseButton1Click:Connect(function()
-			currentCategory = categoryKeys[i]
+			currentCategory = category
 			redraw()
 		end)
 	end
