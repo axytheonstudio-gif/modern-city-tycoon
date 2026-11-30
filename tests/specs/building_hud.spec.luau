@@ -66,5 +66,74 @@ return function(dm, describe, expect)
 			expect.equal(holder:FindFirstChild("MCT_BuildingHud"), nil)
 			holder:Destroy()
 		end)
+
+		-- Regression coverage: the HUD must render server counts immediately and must
+		-- never request an undo/redo the server would have to reject.
+		it("renders history counts and blocks unavailable undo and redo", function()
+			local holder = dm.Instance.new("Folder", dm.workspace)
+			local calls = { undo = 0, redo = 0 }
+			local hud = hudModule.mount(holder, {
+				onOpen = function() end,
+				onSelect = function() end,
+				onRemove = function() end,
+				onMove = function() end,
+				onInspect = function() end,
+				onInspectAtPointer = function() end,
+				onRotate = function() end,
+				onConfirm = function() end,
+				onCancel = function() end,
+				onUndo = function()
+					calls.undo += 1
+				end,
+				onRedo = function()
+					calls.redo += 1
+				end,
+			})
+			local gui = holder:FindFirstChild("MCT_BuildingHud")
+			local undo = gui.HistoryControls.UNDO
+			local redo = gui.HistoryControls.REDO
+
+			-- Empty stacks: the count is still visible, so "unavailable" is explicit.
+			hud:setState({
+				cityLayout = { pieces = {}, nextUid = 1 },
+				unlockedBlueprints = {},
+				history = { undo = 0, redo = 0, sequence = 0 },
+			})
+			expect.equal(undo.Text, "UNDO (0)")
+			expect.equal(redo.Text, "REDO (0)")
+			undo.MouseButton1Click:Fire()
+			redo.MouseButton1Click:Fire()
+			expect.equal(calls.undo, 0, "an empty undo stack must not request work")
+			expect.equal(calls.redo, 0, "an empty redo stack must not request work")
+
+			-- Counts arriving from a mutation update the labels without a full refresh.
+			hud:setHistory({ undo = 3, redo = 1, sequence = 7 })
+			expect.equal(undo.Text, "UNDO (3)")
+			expect.equal(redo.Text, "REDO (1)")
+			expect.equal(hud:getSequence(), 7, "the HUD must report the server sequence")
+			undo.MouseButton1Click:Fire()
+			redo.MouseButton1Click:Fire()
+			expect.equal(calls.undo, 1)
+			expect.equal(calls.redo, 1)
+
+			-- Back to empty: the buttons block again rather than trusting a stale press.
+			hud:setHistory({ undo = 0, redo = 0, sequence = 9 })
+			undo.MouseButton1Click:Fire()
+			redo.MouseButton1Click:Fire()
+			expect.equal(calls.undo, 1)
+			expect.equal(calls.redo, 1)
+
+			-- setState also refreshes counts, so a re-read cannot leave them stale.
+			hud:setState({
+				cityLayout = { pieces = {}, nextUid = 1 },
+				unlockedBlueprints = {},
+				history = { undo = 2, redo = 2, sequence = 11 },
+			})
+			expect.equal(undo.Text, "UNDO (2)")
+			expect.equal(redo.Text, "REDO (2)")
+
+			hud:destroy()
+			holder:Destroy()
+		end)
 	end)
 end

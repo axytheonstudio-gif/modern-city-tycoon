@@ -79,14 +79,19 @@ return function(dm, describe, expect)
 		function renderer:prepare(plotId, record)
 			self.prepares += 1
 			local model = { plotId = plotId, uid = record.uid, attached = false, destroyed = false }
+			-- Mirrors a real Instance: attaching, detaching or moving a destroyed model
+			-- is impossible, so reuse after destruction fails loudly in tests too.
 			function model:attach()
+				assert(not self.destroyed, "attach() on a destroyed model")
 				self.attached = true
 			end
 			function model:detach()
+				assert(not self.destroyed, "detach() on a destroyed model")
 				self.attached = false
 				renderer.detaches += 1
 			end
 			function model:move(next)
+				assert(not self.destroyed, "move() on a destroyed model")
 				self.x, self.z, self.r = next.x, next.z, next.r
 				renderer.moves += 1
 			end
@@ -374,6 +379,208 @@ return function(dm, describe, expect)
 			local after = coordinator:place(player, "planter", 6, 6, 0)
 			expect.truthy(after.ok)
 			expect.truthy(after.value.uid > 1)
+			coordinator:stop(player)
+		end)
+	end)
+
+	-- Regression coverage for the Phase 2.1 review defect: a history rollback must
+	-- restore the exact model state it found. A destroyed instance may never remain
+	-- reachable through the session map, and a reused one may never be destroyed.
+	describe("Phase 2.1 history rollback model lifecycle", function(it)
+		local function failsOnce(data)
+			local real = data.mutate
+			local armed = true
+			data.mutate = function(...)
+				if armed then
+					armed = false
+					return { ok = false, err = "simulated_failure" }
+				end
+				return real(...)
+			end
+			data.restore = function()
+				data.mutate = real
+			end
+		end
+
+		it("retries a failed undo of a removal without rebuilding the model", function()
+			local coordinator, player, renderer, data = ready({
+				{ uid = 1, id = "corner_studio", x = 4, z = 2, r = 1, tier = 1 },
+			})
+			local removed = coordinator:remove(player, 1)
+			expect.truthy(removed.ok, "remove failed: " .. tostring(removed.err))
+			-- The removal is reversible: the instance stays alive and mapped, detached.
+			expect.equal(#renderer.models, 1)
+			expect.falsy(renderer.models[1].destroyed)
+			expect.falsy(renderer.models[1].attached)
+
+			local preparesBefore = renderer.prepares
+			failsOnce(data)
+			local failed = coordinator:undo(player, removed.history.sequence)
+			expect.falsy(failed.ok)
+			-- A failed rollback must not destroy the model that undo needs to reuse.
+			expect.falsy(renderer.models[1].destroyed)
+			expect.falsy(renderer.models[1].attached, "rollback must restore the detached state")
+			expect.equal(renderer.prepares, preparesBefore, "a failed undo must not rebuild models")
+
+			local state = coordinator:getState(player).value
+			expect.equal(state.history.undo, 1, "failed undo must not consume history")
+			local retried = coordinator:undo(player, state.history.sequence)
+			expect.truthy(retried.ok, "retry failed: " .. tostring(retried.err))
+			-- Same instance, re-attached: no second model was ever prepared.
+			expect.equal(#renderer.models, 1)
+			expect.truthy(renderer.models[1].attached)
+			expect.equal(renderer.prepares, preparesBefore)
+			local piece = coordinator:getState(player).value.cityLayout.pieces[1]
+			expect.equal(piece.id, "corner_studio")
+			expect.equal(piece.x, 4)
+			expect.equal(piece.z, 2)
+			expect.equal(piece.r, 1)
+			coordinator:stop(player)
+		end)
+
+		it("destroys only the model a failed undo created and forgets its mapping", function()
+			local coordinator, player, renderer, data = ready({})
+			local placed = coordinator:place(player, "planter", 0, 0, 0)
+			expect.truthy(placed.ok)
+			local undone = coordinator:undo(player, placed.history.sequence)
+			expect.truthy(undone.ok)
+			-- Undoing the placement detached the instance; it is reused by a retry.
+			local model = renderer.models[1]
+			expect.falsy(model.destroyed)
+
+			-- Redo re-attaches the very same instance, so the detach path is exercised
+			-- without creating a second model.
+			local redone = coordinator:redo(player, undone.history.sequence)
+			expect.truthy(redone.ok, "redo failed: " .. tostring(redone.err))
+			expect.equal(#renderer.models, 1, "redo must reuse the detached instance")
+			expect.truthy(model.attached)
+
+			-- Now undo that placement again and fail the commit: the rollback returns the
+			-- model to its pre-operation attachment state without destroying it.
+			local preparesBefore = renderer.prepares
+			failsOnce(data)
+			local failed = coordinator:undo(player, redone.history.sequence)
+			expect.falsy(failed.ok)
+			expect.equal(renderer.prepares, preparesBefore, "no rebuild on a failed undo")
+			expect.falsy(model.destroyed, "a reused model must never be destroyed by rollback")
+			-- It was attached before this undo, so a rollback must leave it attached.
+			expect.truthy(model.attached, "rollback must restore the attached state")
+
+			local retried =
+				coordinator:undo(player, coordinator:getState(player).value.history.sequence)
+			expect.truthy(retried.ok, "retry failed: " .. tostring(retried.err))
+			expect.equal(#renderer.models, 1)
+			coordinator:stop(player)
+		end)
+
+		it("never reuses a destroyed instance after a failed placement rollback", function()
+			local coordinator, player, renderer, data = ready({})
+			-- Fail the mutation: the placement created the model, so it is destroyed and
+			-- no mapping remains.
+			failsOnce(data)
+			local failed = coordinator:place(player, "planter", 0, 0, 0)
+			expect.falsy(failed.ok)
+			expect.equal(#renderer.models, 1)
+			expect.truthy(renderer.models[1].destroyed)
+
+			-- The next placement must build a fresh instance, never re-attach the dead one.
+			local placed = coordinator:place(player, "planter", 0, 0, 0)
+			expect.truthy(placed.ok, "placement failed: " .. tostring(placed.err))
+			expect.equal(#renderer.models, 2, "a destroyed model must never be reused")
+			expect.truthy(renderer.models[2].attached)
+			expect.falsy(renderer.models[1].attached)
+			coordinator:stop(player)
+		end)
+
+		it("keeps the model consistent when a move undo cannot commit", function()
+			local coordinator, player, renderer, data = ready({
+				{ uid = 1, id = "planter", x = 0, z = 0, r = 0, tier = 1 },
+			})
+			local moved = coordinator:move(player, 1, 5, 5, 1)
+			expect.truthy(moved.ok)
+			local movesBefore = renderer.moves
+			failsOnce(data)
+			local failed = coordinator:undo(player, moved.history.sequence)
+			expect.falsy(failed.ok)
+			-- The world model still shows the committed move; only the profile is stale.
+			expect.equal(renderer.moves, movesBefore, "a failed undo must not move the model")
+			expect.falsy(renderer.models[1].destroyed)
+			expect.truthy(renderer.models[1].attached)
+			local state = coordinator:getState(player).value
+			expect.equal(state.cityLayout.pieces[1].x, 5)
+			expect.equal(state.history.undo, 1)
+			local retried = coordinator:undo(player, state.history.sequence)
+			expect.truthy(retried.ok, "retry failed: " .. tostring(retried.err))
+			expect.equal(coordinator:getState(player).value.cityLayout.pieces[1].x, 0)
+			expect.equal(renderer.moves, movesBefore + 1)
+			coordinator:stop(player)
+		end)
+
+		it("reuses the detached instance across remove, undo and redo", function()
+			local coordinator, player, renderer = ready({
+				{ uid = 1, id = "planter", x = 2, z = 2, r = 0, tier = 1 },
+			})
+			local removed = coordinator:remove(player, 1)
+			expect.truthy(removed.ok)
+			local undone = coordinator:undo(player, removed.history.sequence)
+			expect.truthy(undone.ok)
+			local redone = coordinator:redo(player, undone.history.sequence)
+			expect.truthy(redone.ok)
+			-- One instance served the whole cycle; `detach` is what makes that possible.
+			expect.equal(#renderer.models, 1)
+			expect.equal(renderer.prepares, 1)
+			expect.truthy(renderer.detaches >= 2)
+			expect.falsy(renderer.models[1].attached)
+			expect.falsy(renderer.models[1].destroyed)
+			coordinator:stop(player)
+		end)
+
+		it("destroys instead of detaching when the renderer has no detach", function()
+			-- A dedicated fixture whose models expose no `detach`: removal cannot be
+			-- made reversible, so it must destroy on commit and undo must rebuild.
+			local data = makeData({ { uid = 1, id = "planter", x = 0, z = 0, r = 0, tier = 1 } })
+			local assignments, owners = {}, {}
+			local plots = {}
+			function plots:getAssignedPlotId(userId)
+				return assignments[userId]
+			end
+			function plots:getPlotState(id)
+				return { ownerUserId = owners[id] }
+			end
+			local models = {}
+			local renderer = { models = models }
+			function renderer:prepare(_plotId, record)
+				local model = { uid = record.uid, attached = false, destroyed = false }
+				function model:attach()
+					assert(not self.destroyed, "attach() on a destroyed model")
+					self.attached = true
+				end
+				function model:destroy()
+					self.destroyed = true
+					self.attached = false
+				end
+				table.insert(models, model)
+				return model
+			end
+			local coordinator = BuildingTransactions.create({
+				dataService = data,
+				plotManager = plots,
+				renderer = renderer,
+				economyEnabled = false,
+				clock = dm.getClock,
+			})
+			local player = dm.createMockPlayer(7511, "NoDetach")
+			data.setLoaded(true)
+			assignments[player.UserId] = "plot_1"
+			owners.plot_1 = player.UserId
+			expect.truthy(coordinator:start(player).ok)
+			local removed = coordinator:remove(player, 1)
+			expect.truthy(removed.ok, "remove failed: " .. tostring(removed.err))
+			expect.truthy(models[1].destroyed, "without detach the model is destroyed on commit")
+			local undone = coordinator:undo(player, removed.history.sequence)
+			expect.truthy(undone.ok, "undo failed: " .. tostring(undone.err))
+			expect.equal(#models, 2, "the undo rebuilt the model")
+			expect.truthy(models[2].attached)
 			coordinator:stop(player)
 		end)
 	end)

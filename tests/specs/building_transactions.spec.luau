@@ -25,11 +25,14 @@ return function(dm, describe, expect)
 				error("test prepare failure")
 			end
 			local model = { plotId = plotId, uid = record.uid, attached = false, destroyed = false }
+			-- Mirrors a real Instance: a destroyed model can never be parented again, so
+			-- any code path that reuses a destroyed instance fails loudly here.
 			function model:attach()
-				self.attached = true
+				assert(not self.destroyed, "attach() on a destroyed model")
 				if renderer.failAttach then
 					error("test attach failure")
 				end
+				self.attached = true
 			end
 			function model:destroy()
 				self.attached = false

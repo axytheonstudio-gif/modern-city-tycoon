@@ -52,6 +52,55 @@ local function setState(value: any)
 	end
 end
 
+local function isCount(value: any): boolean
+	return type(value) == "number" and value == value and value >= 0
+end
+
+-- Every successful mutation returns the authoritative history. Applying it straight
+-- away keeps the HUD counts and the sequence used by the next undo/redo in step with
+-- the server instead of waiting for a full refresh. This is display/request state
+-- only: the server still decides what an undo targets and refuses stale sequences.
+local function applyHistory(history: any): boolean
+	if type(history) ~= "table" then
+		return false
+	end
+	if not isCount(history.undo) or not isCount(history.redo) or not isCount(history.sequence) then
+		return false
+	end
+	if state == nil then
+		return false
+	end
+	state.history = {
+		undo = history.undo,
+		redo = history.redo,
+		sequence = history.sequence,
+	}
+	if hud ~= nil then
+		hud:setHistory(state.history)
+	end
+	return true
+end
+
+-- The sequence the server last reported; 0 means "no operation observed yet", which
+-- the server answers with history_changed rather than a guess.
+local function currentSequence(): number
+	if state ~= nil and type(state.history) == "table" then
+		local sequence = state.history.sequence
+		if type(sequence) == "number" then
+			return sequence
+		end
+	end
+	return 0
+end
+
+local function hasHistory(field: string): boolean
+	if state == nil or type(state.history) ~= "table" then
+		return false
+	end
+	local count = state.history[field]
+	return type(count) == "number" and count > 0
+end
+
 local function cancelPlacement()
 	selected = nil
 	movingUid = nil
@@ -77,15 +126,19 @@ local function requestCancel()
 	message(if wasMoving then "Move cancelled." else "Placement cancelled.")
 end
 
-local function readDomain(response: any): (any?, string?)
+-- Returns the domain payload, the error and the server-reported history. History is
+-- carried on the domain envelope, not inside `value`, so it must be read here.
+local function readDomain(response: any): (any?, string?, any)
 	if not response.ok then
-		return nil, tostring(response.err)
+		return nil, tostring(response.err), nil
 	end
 	local domain = response.value
 	if type(domain) ~= "table" or not domain.ok then
-		return nil, if type(domain) == "table" then tostring(domain.err) else "invalid_response"
+		return nil,
+			if type(domain) == "table" then tostring(domain.err) else "invalid_response",
+			nil
 	end
-	return domain.value, nil
+	return domain.value, nil, domain.history
 end
 
 local function recoveryMessage(err: string?): string
@@ -150,7 +203,7 @@ local function confirm()
 		if moving ~= nil then
 			local response = ClientNet.invokeServer("MoveBuilding", moving, x, z, r)
 			busy = false
-			local value, err = readDomain(response)
+			local value, err, movedHistory = readDomain(response)
 			if value == nil then
 				message("Move rejected: " .. tostring(err))
 				refresh()
@@ -165,11 +218,13 @@ local function confirm()
 				end
 				setState(state)
 			end
+			applyHistory(movedHistory)
 			cancelPlacement()
 			message("Building moved.")
 			return
 		end
-		local value, err = readDomain(ClientNet.invokeServer("PlaceBuilding", id, x, z, r))
+		local value, err, placedHistory =
+			readDomain(ClientNet.invokeServer("PlaceBuilding", id, x, z, r))
 		busy = false
 		if value == nil then
 			message("Placement rejected: " .. tostring(err))
@@ -182,6 +237,7 @@ local function confirm()
 			state.cityLayout.nextUid = value.uid + 1
 			setState(state)
 		end
+		applyHistory(placedHistory)
 		cancelPlacement()
 		message("Building placed. Your city will be saved with your profile session.")
 	end)
@@ -208,6 +264,7 @@ local function remove(uid: number)
 			refresh()
 			return
 		end
+		local removedHistory = response.value.history
 		if state ~= nil then
 			for i, piece in state.cityLayout.pieces do
 				if piece.uid == uid then
@@ -217,6 +274,7 @@ local function remove(uid: number)
 			end
 			setState(state)
 		end
+		applyHistory(removedHistory)
 		message("Building removed. No refund is configured.")
 	end)
 end
@@ -307,21 +365,25 @@ local function inspectAtPointer()
 end
 
 -- The client only echoes the sequence it last observed; the server decides target.
-local function historyAction(endpoint: string, label: string)
+local function historyAction(endpoint: string, label: string, field: string)
 	if busy or state == nil or historyBusy then
+		return
+	end
+	-- Nothing to undo/redo: say so instead of sending a request the server must reject.
+	if not hasHistory(field) then
+		message(string.format("%s is unavailable: nothing to %s.", label, string.lower(label)))
 		return
 	end
 	historyBusy = true
 	busy = true
-	local sequence = if type(state.history) == "table"
-			and type(state.history.sequence) == "number"
-		then state.history.sequence
-		else 0
+	-- The latest server-reported sequence, so a press right after a mutation is not
+	-- rejected as stale just because the catalogue has not been re-read yet.
+	local sequence = currentSequence()
 	task.spawn(function()
 		local response = ClientNet.invokeServer(endpoint, sequence)
 		busy = false
 		historyBusy = false
-		local value, err = readDomain(response)
+		local value, err, history = readDomain(response)
 		if value == nil then
 			message(label .. " rejected: " .. tostring(err))
 			refresh()
@@ -331,6 +393,7 @@ local function historyAction(endpoint: string, label: string)
 		local kind = if type(value) == "table" and type(value.kind) == "string"
 			then value.kind
 			else "action"
+		applyHistory(history)
 		message(string.format("%s applied to the last %s.", label, kind))
 		refresh()
 	end)
@@ -518,10 +581,10 @@ function BuildingController:Start()
 		onInspect = inspect,
 		onInspectAtPointer = inspectAtPointer,
 		onUndo = function()
-			historyAction("UndoBuildingAction", "Undo")
+			historyAction("UndoBuildingAction", "Undo", "undo")
 		end,
 		onRedo = function()
-			historyAction("RedoBuildingAction", "Redo")
+			historyAction("RedoBuildingAction", "Redo", "redo")
 		end,
 		onRotate = rotate,
 		onConfirm = function()

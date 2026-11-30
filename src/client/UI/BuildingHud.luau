@@ -271,12 +271,10 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 			else palette.SurfacePrimary
 		undo.TextColor3 = if historyCounts.undo > 0 then palette.TextPrimary else palette.TextMuted
 		redo.TextColor3 = if historyCounts.redo > 0 then palette.TextPrimary else palette.TextMuted
-		undo.Text = if historyCounts.undo > 0
-			then string.format("UNDO (%d)", historyCounts.undo)
-			else "UNDO"
-		redo.Text = if historyCounts.redo > 0
-			then string.format("REDO (%d)", historyCounts.redo)
-			else "REDO"
+		-- An empty stack shows the count too, so "unavailable" is explicit rather than
+		-- looking like a button that might work.
+		undo.Text = string.format("UNDO (%d)", historyCounts.undo)
+		redo.Text = string.format("REDO (%d)", historyCounts.redo)
 	end
 
 	-- One card per owned building: name/uid plus MOVE, INFO and REMOVE actions.
@@ -432,10 +430,19 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 			callbacks.onOpen()
 		end
 	end)
+	-- An empty stack explains itself instead of sending a request the server refuses.
 	undo.MouseButton1Click:Connect(function()
+		if historyCounts.undo <= 0 then
+			hud:message("Nothing to undo yet.")
+			return
+		end
 		callbacks.onUndo()
 	end)
 	redo.MouseButton1Click:Connect(function()
+		if historyCounts.redo <= 0 then
+			hud:message("Nothing to redo yet.")
+			return
+		end
 		callbacks.onRedo()
 	end)
 	infoClose.MouseButton1Click:Connect(function()

@@ -36,6 +36,23 @@ type Session = {
 	history: BuildHistory.History,
 }
 
+-- What a model looked like before a history operation touched it. A rollback must
+-- restore exactly this, otherwise a failed undo can leave `session.models` pointing
+-- at a destroyed instance (which a later retry would then reuse) or leak a model
+-- that the profile never committed.
+type ModelState = {
+	uid: number,
+	model: PreparedModel,
+	-- True when this operation created the model, so a rollback destroys it.
+	created: boolean,
+	-- True when the model was already parented to the plot before this operation.
+	-- Reused detached models must be detached again, never destroyed.
+	wasAttached: boolean,
+	-- The mapping held this exact model before the operation. Only mappings that
+	-- still point at it are cleared, so a concurrent replacement is never dropped.
+	mapped: boolean,
+}
+
 local BuildingTransactions = {}
 local MAX_RESTORE_ATTEMPTS = 3 -- Initial attempt included; reset on session release.
 local RESTORE_RETRY_DELAY = 2 -- seconds after a transient render failure.
@@ -63,14 +80,82 @@ function BuildingTransactions.create(options: Options): any
 		return state ~= nil and state.ownerUserId == player.UserId
 	end
 
+	-- Model instance -> true when destroyed cleanly, false when destruction was
+	-- attempted but failed. Weak keys keep released models collectable.
+	local destroyedModels: { [PreparedModel]: boolean } = setmetatable({}, { __mode = "k" }) :: any
+
+	-- Instances this coordinator has parented to the plot. `renderer.prepare`
+	-- returns detached models, so an unknown model is treated as detached. Tracking
+	-- this explicitly (instead of assuming "reused means attached") is what lets a
+	-- rollback restore the exact pre-operation state of a reused model.
+	local attachedModels: { [PreparedModel]: boolean } = setmetatable({}, { __mode = "k" }) :: any
+
 	local function destroyModel(model: PreparedModel): boolean
 		local ok, err = pcall(function()
 			model:destroy()
 		end)
 		if not ok then
 			warn("[BuildingTransactions] Failed to clean staged model: " .. tostring(err))
+			-- A failed destruction can leave an instance parented to the plot. Track it
+			-- so no code path can hand it back to a caller as a usable model.
+			destroyedModels[model] = false
+			return false
 		end
-		return ok
+		destroyedModels[model] = true
+		attachedModels[model] = false
+		return true
+	end
+
+	-- False marks a model whose destruction was attempted but failed. Such an
+	-- instance is never reused: doing so would duplicate a still-attached model.
+	local function isReusable(model: PreparedModel): boolean
+		return destroyedModels[model] == nil
+	end
+
+	-- Instances this coordinator has parented to the plot. `renderer.prepare`
+	-- returns detached models, so an unknown model is treated as detached. Tracking
+	-- this explicitly (instead of assuming "reused means attached") is what lets a
+	-- rollback restore the exact pre-operation state of a reused model.
+	local attachedModels: { [PreparedModel]: boolean } = setmetatable({}, { __mode = "k" }) :: any
+
+	local function isAttached(model: PreparedModel): boolean
+		return attachedModels[model] == true
+	end
+
+	local function attachModel(model: PreparedModel): boolean
+		local ok = pcall(function()
+			model:attach()
+		end)
+		if not ok then
+			return false
+		end
+		attachedModels[model] = true
+		return true
+	end
+
+	-- Attaching inside a profile mutation must propagate: a world model that cannot
+	-- be parented has to abort the commit instead of leaving the two out of step.
+	local function attachModelOrThrow(model: PreparedModel)
+		if not attachModel(model) then
+			error("attach_failed")
+		end
+	end
+
+	-- Detaching is only meaningful when the renderer supplies it. A model without
+	-- `detach` cannot be reversibly detached, so callers must destroy it instead.
+	local function detachModel(model: PreparedModel): boolean
+		local detachFn = model.detach
+		if detachFn == nil then
+			return false
+		end
+		local ok = pcall(function()
+			detachFn(model)
+		end)
+		if not ok then
+			return false
+		end
+		attachedModels[model] = false
+		return true
 	end
 
 	function coordinator.stop(_self: any, player: Player)
@@ -164,7 +249,7 @@ function BuildingTransactions.create(options: Options): any
 				error("ownership_changed")
 			end
 			for _, model in models do
-				model:attach()
+				attachModelOrThrow(model)
 			end
 			if (epochs[player] or 0) ~= epoch or not owns(player, plotId) then
 				error("session_changed")
@@ -286,7 +371,8 @@ function BuildingTransactions.create(options: Options): any
 				end
 				table.insert(draft.cityLayout.pieces, fresh)
 				draft.cityLayout.nextUid = fresh.uid + 1
-				model:attach()
+				-- A failed attach must abort the profile commit, not silently succeed.
+				attachModelOrThrow(model)
 				if sessions[player] ~= session or not owns(player, session.plotId) then
 					domainErr = "ownership_changed"
 					error(domainErr)
@@ -342,6 +428,13 @@ function BuildingTransactions.create(options: Options): any
 		if model == nil then
 			return { ok = false, err = "not_found" }
 		end
+		-- The model is detached but kept alive and mapped, so `undo` can re-attach the
+		-- same instance instead of rebuilding it (and so `redo` has something to
+		-- detach). Without `detach` there is nothing reversible to keep.
+		local reversible = model.detach ~= nil and isAttached(model)
+		if reversible and not detachModel(model) then
+			return { ok = false, err = "render_failed" }
+		end
 		busy[player] = true
 		local domainErr: string? = nil
 		local removed: any = nil
@@ -371,18 +464,28 @@ function BuildingTransactions.create(options: Options): any
 		end)
 		if not callOk or type(result) ~= "table" or result.ok ~= true then
 			busy[player] = nil
+			if reversible and not attachModel(model) then
+				-- The profile kept the record but the model cannot be shown again.
+				quarantinedPlots[session.plotId] = true
+				return { ok = false, err = "restore_cleanup_failed" }
+			end
 			return { ok = false, err = domainErr or "mutation_failed" }
 		end
-		session.models[uid] = nil
-		local cleaned = destroyModel(model)
-		if not cleaned then
-			quarantinedPlots[session.plotId] = true
-		end
-		busy[player] = nil
-		if not cleaned then
-			-- The profile removal committed, but the world cleanup did not. History is
-			-- deliberately not advanced because the world and profile disagree.
-			return { ok = false, err = "restore_cleanup_failed" }
+		if reversible then
+			-- Keep the detached instance mapped so undo/redo can reuse it.
+			busy[player] = nil
+		else
+			session.models[uid] = nil
+			local cleaned = destroyModel(model)
+			if not cleaned then
+				quarantinedPlots[session.plotId] = true
+			end
+			busy[player] = nil
+			if not cleaned then
+				-- The profile removal committed, but the world cleanup did not. History is
+				-- deliberately not advanced because the world and profile disagree.
+				return { ok = false, err = "restore_cleanup_failed" }
+			end
 		end
 		if removed ~= nil then
 			BuildHistory.record(session.history, {
@@ -423,7 +526,15 @@ function BuildingTransactions.create(options: Options): any
 	local function ensureModel(session: Session, record: any): (PreparedModel?, boolean, string?)
 		local existing = session.models[record.uid]
 		if existing ~= nil then
-			return existing, false, nil
+			if not isReusable(existing) then
+				-- The mapping points at an instance that was destroyed (or whose
+				-- destruction could not be confirmed). Replace it instead of handing a
+				-- dead instance back, which would silently lose a committed building.
+				warn("[BuildingTransactions] Replacing an unusable session model")
+				session.models[record.uid] = nil
+			else
+				return existing, false, nil
+			end
 		end
 		local prepareOk, prepared = pcall(function()
 			return renderer:prepare(session.plotId, record)
@@ -527,30 +638,53 @@ function BuildingTransactions.create(options: Options): any
 		operation: BuildHistory.Operation
 	): (boolean, string?)
 		-- Staged model work, undone by `rollback` if the profile does not commit.
+		-- `stagedModel` is the model this operation is responsible for cleaning up.
 		local stagedModel: PreparedModel? = nil
-		local stagedAttached = false
-		local stagedDetached = false
+		local stagedState: ModelState? = nil
 		local detachFallback = false
 
-		local function rollback()
-			if stagedModel == nil then
+		-- True while `session.models[uid]` still holds the exact staged instance.
+		-- Comparing identity (never uid alone) keeps a mapping replaced by a later
+		-- operation from being cleared by an older rollback.
+		local function stillMapped(state: ModelState): boolean
+			return session.models[state.uid] == state.model
+		end
+
+		-- Undo the staged world-side work without ever leaving a destroyed instance
+		-- reachable through `session.models`.
+		local function rollback(): boolean
+			local state = stagedState
+			if state == nil then
 				return true
 			end
-			if stagedAttached then
-				return destroyModel(stagedModel)
+			if state.created then
+				-- A model this operation created was never committed, so destroying it
+				-- is always correct; then drop the mapping if it still points at it.
+				local cleaned = destroyModel(state.model)
+				if cleaned and stillMapped(state) then
+					session.models[state.uid] = nil
+				end
+				return cleaned
 			end
-			if stagedDetached then
-				-- Re-attach the model that was detached for a reversible removal.
-				local target = stagedModel
-				local reattached = pcall(function()
-					target:attach()
-				end)
-				if reattached then
+			-- A reused model must survive with the attachment state it had before.
+			if state.wasAttached then
+				if isAttached(state.model) then
 					return true
 				end
-				return destroyModel(stagedModel)
+				return attachModel(state.model)
 			end
-			return true
+			-- It was detached before this operation, so detach it again.
+			if detachModel(state.model) or not isAttached(state.model) then
+				return true
+			end
+			-- The model cannot be restored to its pre-operation attachment state. It is
+			-- either destroyed and unmapped (so it can never be reused) or, failing
+			-- that, the caller quarantines the plot.
+			local cleaned = destroyModel(state.model)
+			if cleaned and stillMapped(state) then
+				session.models[state.uid] = nil
+			end
+			return cleaned
 		end
 
 		if operation.kind == "place" then
@@ -566,47 +700,59 @@ function BuildingTransactions.create(options: Options): any
 			if model == nil then
 				return false, modelErr or "render_failed"
 			end
-			if created then
-				stagedModel = model
-				local attachOk = pcall(function()
-					model:attach()
-				end)
-				if not attachOk then
-					destroyModel(model)
-					session.models[record.uid] = nil
-					return false, "render_failed"
-				end
-				stagedAttached = true
-			else
-				local attachOk = pcall(function()
-					model:attach()
-				end)
-				if not attachOk then
-					return false, "render_failed"
-				end
-				stagedModel = model
-				stagedAttached = true
+			-- Reused models may legitimately be detached already (an undone removal
+			-- leaves the instance alive but unparented), so the real prior state is
+			-- read from the ledger rather than assumed.
+			local wasAttached = (not created) and isAttached(model)
+			if wasAttached and not detachModel(model) then
+				return false, "render_failed"
 			end
+			if not attachModel(model) then
+				-- Undo the partial staging before reporting, so the uid stays reusable.
+				if created then
+					destroyModel(model)
+					if session.models[record.uid] == model then
+						session.models[record.uid] = nil
+					end
+				elseif wasAttached then
+					attachModel(model)
+				end
+				return false, "render_failed"
+			end
+			stagedModel = model
+			stagedState = {
+				uid = record.uid,
+				model = model,
+				created = created,
+				wasAttached = wasAttached,
+				mapped = session.models[record.uid] == model,
+			}
 			if session.models[record.uid] == nil then
 				session.models[record.uid] = model
 			end
 		elseif operation.kind == "remove" then
 			local model = session.models[operation.uid]
 			if model ~= nil then
-				stagedModel = model
-				local detachFn = model.detach
-				if detachFn ~= nil then
-					local ok = pcall(function()
-						detachFn(model)
-					end)
-					if not ok then
+				-- The model is live (attached) before the removal, so a rollback that
+				-- reuses it must restore exactly that.
+				local state: ModelState = {
+					uid = operation.uid,
+					model = model,
+					created = false,
+					wasAttached = isAttached(model),
+					mapped = true,
+				}
+				if model.detach ~= nil then
+					if not detachModel(model) then
 						return false, "render_failed"
 					end
-					stagedDetached = true
+					stagedModel = model
+					stagedState = state
 				else
 					-- No reversible detach available: destroy after the commit instead.
 					detachFallback = true
 					stagedModel = nil
+					stagedState = nil
 				end
 			end
 		else
@@ -721,12 +867,12 @@ function BuildingTransactions.create(options: Options): any
 			end
 		elseif operation.kind == "place" then
 			-- Reusing an existing model already satisfied the reinsert; otherwise the
-			-- staged replacement becomes the session model for this uid.
-			if committed ~= nil and session.models[committed.uid] == nil then
-				local staged = stagedModel
-				if staged ~= nil then
-					session.models[committed.uid] = staged
-				end
+			-- staged model becomes the session model for this uid. The mapping is
+			-- assigned unconditionally so a stale entry can never shadow the instance
+			-- that was actually attached for this commit.
+			local staged = stagedModel
+			if committed ~= nil and staged ~= nil then
+				session.models[committed.uid] = staged
 			end
 		else
 			local model = session.models[operation.uid]
