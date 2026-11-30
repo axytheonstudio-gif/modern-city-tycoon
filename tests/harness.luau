@@ -101,7 +101,35 @@ local Vector3Global = table.freeze({
 	one = makeVector3(1, 1, 1),
 })
 
+local function vecCross(a: any, b: any)
+	return makeVector3(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X)
+end
+
+local function vecMagnitude(v: any): number
+	return math.sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z)
+end
+
 local cframeMeta = {}
+local function makeCFrameWithBasis(
+	pos: any,
+	rightVec: any,
+	upVec: any,
+	lookVec: any,
+	lookAtTarget: any?
+)
+	return setmetatable({
+		X = pos.X,
+		Y = pos.Y,
+		Z = pos.Z,
+		Position = pos,
+		RightVector = rightVec,
+		UpVector = upVec,
+		LookVector = lookVec,
+		LookAtTarget = lookAtTarget,
+		__robloxType = "CFrame",
+	}, cframeMeta)
+end
+
 local function makeCFrame(xOrVec: any?, y: number?, z: number?)
 	local px = 0
 	local py = 0
@@ -116,26 +144,78 @@ local function makeCFrame(xOrVec: any?, y: number?, z: number?)
 		pz = z or 0
 	end
 	local pos = makeVector3(px, py, pz)
-	return setmetatable({
-		X = pos.X,
-		Y = pos.Y,
-		Z = pos.Z,
-		Position = pos,
-		__robloxType = "CFrame",
-	}, cframeMeta)
+	return makeCFrameWithBasis(
+		pos,
+		makeVector3(1, 0, 0),
+		makeVector3(0, 1, 0),
+		makeVector3(0, 0, -1),
+		nil
+	)
 end
 
 cframeMeta.__mul = function(lhs: any, rhs: any)
 	if type(rhs) == "table" and rawget(rhs, "__robloxType") == "CFrame" then
-		return makeCFrame(lhs.X + rhs.X, lhs.Y + rhs.Y, lhs.Z + rhs.Z)
+		local r = lhs.RightVector
+		local u = lhs.UpVector
+		local bk = makeVector3(-lhs.LookVector.X, -lhs.LookVector.Y, -lhs.LookVector.Z)
+		local wx = lhs.X + r.X * rhs.X + u.X * rhs.Y + bk.X * rhs.Z
+		local wy = lhs.Y + r.Y * rhs.X + u.Y * rhs.Y + bk.Y * rhs.Z
+		local wz = lhs.Z + r.Z * rhs.X + u.Z * rhs.Y + bk.Z * rhs.Z
+		return makeCFrameWithBasis(makeVector3(wx, wy, wz), r, u, lhs.LookVector, nil)
 	end
 	return lhs
 end
 
 local CFrameGlobal = table.freeze({
 	new = makeCFrame,
-	lookAt = function(atPos: any, _lookAtPos: any)
-		return makeCFrame(atPos.X, atPos.Y, atPos.Z)
+	lookAt = function(atPos: any, lookAtPos: any, upAxis: any?)
+		assert(
+			type(atPos) == "table" and rawget(atPos, "__robloxType") == "Vector3",
+			"CFrame.lookAt arg #1 (at) must be a Vector3"
+		)
+		assert(
+			type(lookAtPos) == "table" and rawget(lookAtPos, "__robloxType") == "Vector3",
+			"CFrame.lookAt arg #2 (lookAt) must be a Vector3"
+		)
+		local refUp = if upAxis ~= nil then upAxis else makeVector3(0, 1, 0)
+		assert(
+			type(refUp) == "table" and rawget(refUp, "__robloxType") == "Vector3",
+			"CFrame.lookAt arg #3 (up) must be a Vector3"
+		)
+
+		local dx = lookAtPos.X - atPos.X
+		local dy = lookAtPos.Y - atPos.Y
+		local dz = lookAtPos.Z - atPos.Z
+		local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+		assert(
+			dist > 1e-6,
+			string.format(
+				"CFrame.lookAt received coincident origin and lookAt target (%f, %f, %f)",
+				atPos.X,
+				atPos.Y,
+				atPos.Z
+			)
+		)
+
+		local lookVec = makeVector3(dx / dist, dy / dist, dz / dist)
+		local rawRight = vecCross(lookVec, refUp)
+		local rightMag = vecMagnitude(rawRight)
+		local rightVec = if rightMag > 1e-6
+			then makeVector3(rawRight.X / rightMag, rawRight.Y / rightMag, rawRight.Z / rightMag)
+			else makeVector3(1, 0, 0)
+		local rawUp = vecCross(rightVec, lookVec)
+		local upMag = vecMagnitude(rawUp)
+		local upVec = if upMag > 1e-6
+			then makeVector3(rawUp.X / upMag, rawUp.Y / upMag, rawUp.Z / upMag)
+			else makeVector3(0, 1, 0)
+
+		return makeCFrameWithBasis(
+			makeVector3(atPos.X, atPos.Y, atPos.Z),
+			rightVec,
+			upVec,
+			lookVec,
+			makeVector3(lookAtPos.X, lookAtPos.Y, lookAtPos.Z)
+		)
 	end,
 	identity = makeCFrame(0, 0, 0),
 })

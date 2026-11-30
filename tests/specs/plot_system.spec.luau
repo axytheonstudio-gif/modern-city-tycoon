@@ -853,6 +853,159 @@ return function(dm, describe, expect)
 					worldHolder:Destroy()
 				end
 			)
+
+			it(
+				"orients teleported characters horizontally toward Hub, North, South, East, and West across all 8 plot entrances and ejections",
+				function()
+					local function expectNear(actual: number, expected: number, label: string)
+						expect.truthy(
+							math.abs(actual - expected) < 1e-5,
+							string.format("%s: expected ~%.4f, got %.4f", label, expected, actual)
+						)
+					end
+
+					-- Confirm harness CFrame.lookAt validates look-target arguments and rejects coincident vectors
+					expect.throws(function()
+						dm.CFrame.lookAt(dm.Vector3.new(10, 3.5, 20), dm.Vector3.new(10, 3.5, 20))
+					end, "coincident CFrame.lookAt must throw")
+
+					local manager = PlotService.createManager({
+						dataService = DataService,
+						buildWorld = false,
+					})
+
+					-- Claim all 8 plots so every entrance orientation (North, South, East, West) is exercised
+					local owners = {}
+					for idx = 1, 8 do
+						local ownerPlr = dm.createMockPlayer(3300 + idx, "OrientOwner_" .. idx)
+						DataService:OnPlayerAdded(ownerPlr)
+						expect.truthy(manager:claimPlot(ownerPlr, string.format("plot_%d", idx)).ok)
+						table.insert(owners, ownerPlr)
+					end
+
+					local traveler = dm.createMockPlayer(3399, "CardinalTraveler")
+					local travelerChar, travelerHrp =
+						attachCharacter(traveler, dm.Vector3.new(120, 3.5, -40))
+					DataService:OnPlayerAdded(traveler)
+
+					-- 1. Verify Hub travel destination, exact CFrame look-target, and North horizontal orientation (0, 0, -1)
+					local hubVisit = manager:requestVisit(traveler, "hub")
+					expect.truthy(hubVisit.ok)
+					local hubCf = travelerChar:GetPivot()
+					expectNear(hubCf.Position.X, CityWorldConfig.HUB_SPAWN_POSITION.x, "hub pos X")
+					expectNear(hubCf.Position.Y, CityWorldConfig.HUB_SPAWN_POSITION.y, "hub pos Y")
+					expectNear(hubCf.Position.Z, CityWorldConfig.HUB_SPAWN_POSITION.z, "hub pos Z")
+					expect.truthy(hubCf.LookAtTarget ~= nil, "hub LookAtTarget recorded")
+					expectNear(
+						hubCf.LookAtTarget.X,
+						CityWorldConfig.HUB_SPAWN_LOOK_TARGET.x,
+						"hub lookAt X"
+					)
+					expectNear(
+						hubCf.LookAtTarget.Y,
+						CityWorldConfig.HUB_SPAWN_POSITION.y,
+						"hub lookAt Y matches pos.y"
+					)
+					expectNear(
+						hubCf.LookAtTarget.Z,
+						CityWorldConfig.HUB_SPAWN_LOOK_TARGET.z,
+						"hub lookAt Z"
+					)
+					expectNear(hubCf.LookVector.X, 0, "hub faces North X=0")
+					expectNear(hubCf.LookVector.Y, 0, "hub faces horizontally Y=0")
+					expectNear(hubCf.LookVector.Z, -1, "hub faces North Z=-1")
+
+					-- 2. Verify all 8 plot entrance destinations, CFrame look-targets, and North/South/East/West facing vectors
+					local expectedCardinals: {
+						[string]: { dir: string, lx: number, lz: number },
+					} =
+						{
+							plot_1 = { dir = "West", lx = -1, lz = 0 },
+							plot_2 = { dir = "East", lx = 1, lz = 0 },
+							plot_3 = { dir = "North", lx = 0, lz = -1 },
+							plot_4 = { dir = "South", lx = 0, lz = 1 },
+							plot_5 = { dir = "East", lx = 1, lz = 0 },
+							plot_6 = { dir = "West", lx = -1, lz = 0 },
+							plot_7 = { dir = "South", lx = 0, lz = 1 },
+							plot_8 = { dir = "North", lx = 0, lz = -1 },
+						}
+
+					local seenDirections: { [string]: number } = {}
+					for idx = 1, 8 do
+						local pid = string.format("plot_%d", idx)
+						local def = CityWorldConfig.getPlotDefinition(pid)
+						local expected = expectedCardinals[pid]
+
+						local res = manager:requestVisit(traveler, pid)
+						expect.truthy(res.ok, "visit succeeded for " .. pid)
+
+						local cf = travelerChar:GetPivot()
+						expectNear(cf.Position.X, def.entrancePosition.x, pid .. " dest X")
+						expectNear(cf.Position.Y, def.entrancePosition.y, pid .. " dest Y")
+						expectNear(cf.Position.Z, def.entrancePosition.z, pid .. " dest Z")
+
+						expect.truthy(cf.LookAtTarget ~= nil, pid .. " LookAtTarget recorded")
+						expectNear(cf.LookAtTarget.X, def.entranceLookTarget.x, pid .. " lookAt X")
+						expectNear(
+							cf.LookAtTarget.Y,
+							def.entrancePosition.y,
+							pid .. " lookAt Y uses pos.y"
+						)
+						expectNear(cf.LookAtTarget.Z, def.entranceLookTarget.z, pid .. " lookAt Z")
+
+						expectNear(cf.LookVector.X, expected.lx, pid .. " LookVector.X")
+						expectNear(cf.LookVector.Y, 0, pid .. " horizontal LookVector.Y=0")
+						expectNear(cf.LookVector.Z, expected.lz, pid .. " LookVector.Z")
+						expectNear(cf.UpVector.Y, 1, pid .. " upright UpVector.Y=1")
+
+						seenDirections[expected.dir] = (seenDirections[expected.dir] or 0) + 1
+					end
+
+					expect.equal(
+						seenDirections.North,
+						2,
+						"two North-facing plot entrances verified"
+					)
+					expect.equal(
+						seenDirections.South,
+						2,
+						"two South-facing plot entrances verified"
+					)
+					expect.equal(seenDirections.East, 2, "two East-facing plot entrances verified")
+					expect.equal(seenDirections.West, 2, "two West-facing plot entrances verified")
+
+					-- 3. Verify horizontal facing preservation when lookAt.y ~= pos.y (ejection aims at elevated signPosition y=6.5 from y=3.5)
+					local p3Def = CityWorldConfig.getPlotDefinition("plot_3")
+					expect.truthy(p3Def.signPosition.y ~= p3Def.safeEjectionPosition.y)
+					expect.truthy(manager:setAccessMode(owners[3], "PRIVATE").ok)
+
+					travelerHrp.Position = dm.Vector3.new(p3Def.center.x, 3.5, p3Def.center.z)
+					expect.equal(manager:enforcePlotBoundaries(), 1)
+
+					local ejCf = travelerChar:GetPivot()
+					expectNear(ejCf.Position.X, p3Def.safeEjectionPosition.x, "eject pos X")
+					expectNear(ejCf.Position.Y, p3Def.safeEjectionPosition.y, "eject pos Y")
+					expectNear(ejCf.Position.Z, p3Def.safeEjectionPosition.z, "eject pos Z")
+					expectNear(ejCf.LookAtTarget.X, p3Def.signPosition.x, "eject lookAt X")
+					expectNear(
+						ejCf.LookAtTarget.Y,
+						p3Def.safeEjectionPosition.y,
+						"eject lookAt Y flattened to pos.y"
+					)
+					expectNear(ejCf.LookAtTarget.Z, p3Def.signPosition.z, "eject lookAt Z")
+					expectNear(ejCf.LookVector.Y, 0, "ejected character stays strictly horizontal")
+
+					manager:shutdown()
+					for _, ownerPlr in owners do
+						ownerPlr.Parent = nil
+						DataService:OnPlayerRemoving(ownerPlr)
+						ownerPlr:Destroy()
+					end
+					traveler.Parent = nil
+					DataService:OnPlayerRemoving(traveler)
+					traveler:Destroy()
+				end
+			)
 		end
 	)
 end

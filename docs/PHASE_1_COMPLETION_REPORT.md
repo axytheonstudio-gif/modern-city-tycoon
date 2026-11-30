@@ -106,7 +106,8 @@ Phase 1 delivers the spatial, server-authoritative, and UI foundation for **Mode
 | :--- | :--- |
 | **1. Deprecated `Player:IsFriendsWith()` & `Heartbeat` yielding risk** | Replaced `Player:IsFriendsWith()` with `Player:IsFriendsWithAsync()` in `PlotService.luau` (and made mock `Player:IsFriendsWith()` throw in `tests/harness.luau`). Added a `(visitorUserId, ownerUserId)` friendship cache with `120s` TTL expiration, concurrent lookup deduplication (`inFlightFriendLookups`), epoch-guarded player-leave cleanup, and async resolution strictly outside `Heartbeat`. Made `canPlayerEnterPlot()` and `enforcePlotBoundaries()` synchronous, cache-only, and fail-closed when friendship status is unknown. |
 | **2. Unchecked `dataSvc.mutate()` in `claimPlot()`** | Updated `claimPlot()` to execute `dataSvc.mutate()` and verify `mutateResult.ok == true` (plus re-verify shutdown/player/slot invariants) **before** committing any in-memory slot ownership, `claimTrove`, `plotIdByUserId`, or world sign updates. Returns `persistence_failed:<reason>` on failure while keeping the plot available and preventing partial or duplicate ownership. |
-| **3. Regression Test Coverage** | Added dedicated regression tests in `tests/specs/plot_system.spec.luau` covering async coroutine-yielding `IsFriendsWithAsync` lookups, zero API calls / zero coroutine yields inside `RunService.Heartbeat`, concurrent lookup deduplication, cached allow/deny hits, TTL expiration, fail-closed handling on in-flight & erroring lookups, visitor/owner disconnect cache & in-flight cleanup, and atomic rollback when plot-preference persistence fails. |
+| **3. `teleportCharacterTo()` look-target Z coordinate** | Fixed `CFrame.lookAt` in `teleportCharacterTo()` (`PlotService.luau`) to pass `Vector3.new(lookAt.x, pos.y, lookAt.z)` instead of `pos.z`, preserving destination, horizontal facing (`pos.y`), Hub North facing, and all 8 plot entrance orientations (`North`, `South`, `East`, `West`). Extended `tests/harness.luau` `CFrame.lookAt` to validate non-coincident `Vector3` look targets and compute orthonormal `LookVector`/`RightVector`/`UpVector` + `LookAtTarget`. |
+| **4. Regression Test Coverage** | Added dedicated regression tests in `tests/specs/plot_system.spec.luau` covering async coroutine-yielding `IsFriendsWithAsync` lookups, zero API calls / zero coroutine yields inside `RunService.Heartbeat`, concurrent lookup deduplication, cached allow/deny hits, TTL expiration, fail-closed handling on in-flight & erroring lookups, visitor/owner disconnect cache & in-flight cleanup, atomic rollback when plot-preference persistence fails, and Hub + 8-plot + cardinal (`North`/`South`/`East`/`West`) + horizontal ejection CFrame orientations. |
 
 ---
 
@@ -126,13 +127,13 @@ Phase 1 delivers the spatial, server-authoritative, and UI foundation for **Mode
 | `src/shared/Net/Contract.luau` | Protocol `0.2.0-phase1` with `GetPlotDirectory`, `SetPlotAccessMode`, `RequestVisitPlot`, `PlotDirectoryUpdated`, `ServerNotification` |
 | `src/server/Services/DataService.luau` | Made `DataService:Init()` idempotent across multi-suite spec runs |
 | `src/server/init.server.luau` / `src/client/init.client.luau` | Wired `PlotService` (`Priority = 80`), `PlotController` (`Priority = 50`), and remotes |
-| `tests/harness.luau` & `tests/specs/plot_system.spec.luau` | Headless DataModel (`IsFriendsWithAsync` + Heartbeat non-call assertion, `Vide` relative requires, UI/world instances) + `7` Phase 1 spec blocks |
+| `tests/harness.luau` & `tests/specs/plot_system.spec.luau` | Headless DataModel (`IsFriendsWithAsync`, validated orthonormal `CFrame.lookAt`, `Vide` relative requires, UI/world instances) + `8` Phase 1 spec blocks |
 
 ---
 
 ## 7. Verification & Automated Test Results
 
-All local and GitHub Actions CI checks pass cleanly (`26 passed, 0 failed` across 6 spec files):
+All local and GitHub Actions CI checks pass cleanly (`27 passed, 0 failed` across 6 spec files):
 
 1. **Foundation & Governance Verification (`python3 tools/verify_foundation.py` — `4/4` PASS)**:
    - Verified 5 JSON configs & Rojo service security properties (`HttpEnabled = false`, `RespectFilteringEnabled = true`, `LoadStringEnabled = false`, `StreamingEnabled = true`, zero `FilteringEnabled`).
@@ -143,8 +144,8 @@ All local and GitHub Actions CI checks pass cleanly (`26 passed, 0 failed` acros
    - **StyLua (`stylua --check`)**: PASS across all shared, server, client, and test directories.
    - **Selene (`selene src`)**: PASS (`0` errors, `0` warnings).
    - **Luau Analysis (`luau-analyze --mode=strict --solver=new`)**: PASS (`0` strict type errors and `0` unused/shadow/unreachable lint issues across all `22` authored modules; fixed multi-return `string.gsub` inside `string.format` caught by `luau-analyze`).
-3. **Official Luau & Lune Automated Spec Suites (`26 passed, 0 failed` on both runtimes)**:
-   - `plot_system.spec.luau` (`7` comprehensive test blocks):
+3. **Official Luau & Lune Automated Spec Suites (`27 passed, 0 failed` on both runtimes)**:
+   - `plot_system.spec.luau` (`8` comprehensive test blocks):
      - Downtown Hub greybox & 8-plot spatial non-overlap / road-access / live `SurfaceGui` signage verification.
      - Simultaneous 8-player allocation, 9th-player overflow rejection, duplicate claim prevention, unloaded-profile rejection, and disconnect release + slot reuse.
      - `PUBLIC`, `FRIENDS_ONLY`, and `PRIVATE` server permission checks, unauthorized `RequestVisitPlot` rejection, continuous 3D walk-in/teleport boundary ejection, and immediate ejection upon tightening access mode.
@@ -152,6 +153,7 @@ All local and GitHub Actions CI checks pass cleanly (`26 passed, 0 failed` acros
      - `ServerNet` payload validation, spoofing rejection, per-player rate limiting, and `PlotHud` (`Vide`) reactive UI mounting & callback flow.
      - Asynchronous `Player:IsFriendsWithAsync` coroutine lookup outside `Heartbeat`, non-yielding `Heartbeat` boundary enforcement (`0` API calls inside `Heartbeat`), concurrent lookup deduplication, cached allow/deny hits, `30s` TTL expiration, fail-closed handling on pending/throwing lookups, and visitor/owner disconnect cache + mid-flight cleanup.
      - Failed `DataService.mutate` rollback during `claimPlot`, verifying `persistence_failed` error return, zero partial ownership state, plot availability for subsequent players, and clean recovery once persistence succeeds.
+     - Validated `CFrame.lookAt` Hub travel, all 8 plot entrances (`North`, `South`, `East`, `West` cardinal facing directions), and horizontal `pos.y` facing preservation during boundary ejection.
    - Phase 0 Regression Suites (`19/19` PASS): `net_validation.spec.luau`, `paddock_grid.spec.luau`, `profile_data.spec.luau` (including `v1 -> v2` non-destructive migration preservation check), `service_bootstrap.spec.luau`, `vehicle_security.spec.luau`.
 4. **Rojo Place Compilation & XML Security Audit (`tools/verify_rbxlx.py`)**:
    - `rojo build default.project.json -o build/modern-city-tycoon.rbxlx`: PASS (zero A-Chassis instances leaked into main game place).

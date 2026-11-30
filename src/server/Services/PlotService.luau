@@ -123,7 +123,7 @@ local function teleportCharacterTo(
 		hrp.AssemblyAngularVelocity = Vector3.zero
 	end
 	local targetCf =
-		CFrame.lookAt(Vector3.new(pos.x, pos.y, pos.z), Vector3.new(lookAt.x, pos.y, pos.z))
+		CFrame.lookAt(Vector3.new(pos.x, pos.y, pos.z), Vector3.new(lookAt.x, pos.y, lookAt.z))
 	character:PivotTo(targetCf)
 end
 
