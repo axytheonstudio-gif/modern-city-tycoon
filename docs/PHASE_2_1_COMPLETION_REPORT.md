@@ -86,6 +86,7 @@ Each row below is the run for **that exact commit**, not a later or earlier head
 | `86385d3` | Phase 2.1 feature (after formatting and analysis fixes) | run [46364179196](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46364179196) — all gates pass |
 | `68f4a14` | Correctness review: rollback lifecycle and client history sync | superseded by `8be90c5` before it went green |
 | `8be90c5` | Review fixes completed (Selene and `luau-lsp` corrections) | run [46415475022](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46415475022) — all gates pass |
+| `d01653d` | This report updated with the review record | run [46415602185](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46415602185) — all gates pass |
 
 Intermediate runs earlier on this branch (`46361479490` for the Selene finding and `46363775543` for the `luau-lsp` narrowing fixes) were each on an earlier head, not on `86385d3`, and are not evidence for this tree.
 
