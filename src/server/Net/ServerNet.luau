@@ -58,7 +58,10 @@ function ServerNet.createDispatcher(config: DispatcherConfig?): Dispatcher
 	local cfg: DispatcherConfig = config or {}
 	local endpoints: Contract.EndpointMap = cfg.endpoints or Contract.Endpoints
 	local limiter = RateLimiter.new(cfg.clock)
-	local warnFn = cfg.onSecurityWarning or warn
+	local warnFn: (string) -> () = cfg.onSecurityWarning
+		or function(message: string)
+			warn(message)
+		end
 
 	local eventHandlers: { [string]: EventHandler } = {}
 	local functionHandlers: { [string]: FunctionHandler } = {}

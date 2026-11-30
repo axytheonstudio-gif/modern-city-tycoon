@@ -193,8 +193,8 @@ local function selectBlueprint(id: string)
 	end
 	selected = id
 	rotation = 0
+	model.Parent = Workspace
 	ghost = model
-	ghost.Parent = Workspace
 	hud:setPlacement(true)
 	message("Move the preview. Q/E rotates; click to place, Escape cancels.")
 end
