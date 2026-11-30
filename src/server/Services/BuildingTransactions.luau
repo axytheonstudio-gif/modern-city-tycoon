@@ -324,15 +324,15 @@ function BuildingTransactions.create(options: Options): any
 			if (epochs[player] or 0) ~= epoch or not owns(player, plotId) then
 				error("session_changed")
 			end
-			local layout: { [number]: boolean } = {}
+			local layoutUids: { [number]: boolean } = {}
 			for _, piece in city.pieces do
-				layout[piece.uid] = true
+				layoutUids[piece.uid] = true
 			end
 			sessions[player] = {
 				plotId = plotId,
 				models = models,
 				history = BuildHistory.create(),
-				layout = layout,
+				layout = layoutUids,
 			}
 			failures[player] = nil
 			return { ok = true }
@@ -948,9 +948,6 @@ function BuildingTransactions.create(options: Options): any
 
 		-- Committed: finish the world side.
 		if operation.kind == "remove" then
-			session.layout[operation.uid] = nil
-		elseif operation.kind == "place" then
-			session.layout[operation.uid] = true
 			if detachFallback and stagedModel == nil then
 				local model = session.models[operation.uid]
 				session.models[operation.uid] = nil
@@ -959,6 +956,7 @@ function BuildingTransactions.create(options: Options): any
 					return false, "restore_cleanup_failed"
 				end
 			end
+			session.layout[operation.uid] = nil
 		elseif operation.kind == "place" then
 			-- Reusing an existing model already satisfied the reinsert; otherwise the
 			-- staged model becomes the session model for this uid. The mapping is
@@ -968,6 +966,7 @@ function BuildingTransactions.create(options: Options): any
 			if committed ~= nil and staged ~= nil then
 				session.models[committed.uid] = staged
 			end
+			session.layout[operation.uid] = true
 		else
 			local model = session.models[operation.uid]
 			if model ~= nil and committed ~= nil then
