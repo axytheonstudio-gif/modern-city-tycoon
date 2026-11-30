@@ -14,7 +14,7 @@ local ServerNet = require(script.Net.ServerNet)
 local ServiceRegistry = require(script.Core.ServiceRegistry)
 local VehiclePhysicsGuard = require(script.Security.VehiclePhysicsGuard)
 
-local PROTOCOL_VERSION = "0.2.0-phase1"
+local PROTOCOL_VERSION = "0.3.0-phase2"
 
 -- 1. Provision validated RemoteEvents & RemoteFunctions before services start.
 ServerNet.init()

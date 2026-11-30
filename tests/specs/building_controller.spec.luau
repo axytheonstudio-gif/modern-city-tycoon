@@ -17,18 +17,36 @@ return function(dm, describe, expect)
 				worldParent = holder,
 				buildWorld = true,
 			})
+			local realRenderer = renderer.create(plots.world.plotRefs)
+			local failOnce = true
+			local attempts = 0
+			local recoveringRenderer = {}
+			function recoveringRenderer:prepare(plotId, record)
+				attempts += 1
+				if failOnce then
+					failOnce = false
+					error("transient renderer failure")
+				end
+				return realRenderer:prepare(plotId, record)
+			end
 			local manager = transactions.create({
 				dataService = data,
 				plotManager = plots,
-				renderer = renderer.create(plots.world.plotRefs),
+				renderer = recoveringRenderer,
 				economyEnabled = false,
+				clock = dm.getClock,
 			})
 			local player = dm.createMockPlayer(7161, "ClientBuilder")
 			local playerGui = dm.Instance.new("Folder", player)
 			playerGui.Name = "PlayerGui"
 			data:OnPlayerAdded(player)
 			plots:onPlayerAdded(player)
-			expect.truthy(manager:start(player).ok)
+			data.mutate(player, function(draft)
+				draft.cityLayout.pieces =
+					{ { uid = 1, id = "planter", x = 22, z = 22, r = 0, tier = 1 } }
+				draft.cityLayout.nextUid = 2
+			end)
+			expect.equal(manager:start(player).err, "restore_failed")
 			local plotId = plots:getAssignedPlotId(player.UserId)
 			local plot = dm.requireModule(dm.ReplicatedStorage.Shared.World.CityWorldConfig)
 				.getPlotDefinition(plotId)
@@ -90,6 +108,20 @@ return function(dm, describe, expect)
 			controller:Start()
 			local gui = playerGui.MCT_BuildingHud
 			gui.BUILD.MouseButton1Click:Fire()
+			local retryShown = false
+			for _, child in gui:GetDescendants() do
+				if child:IsA("TextLabel") and string.find(child.Text, "temporarily failed") then
+					retryShown = true
+				end
+			end
+			expect.truthy(retryShown)
+			expect.equal(attempts, 1)
+			expect.falsy(plots.world.plotRefs[plotId].plotModel:FindFirstChild("Building_1"))
+			gui.BUILD.MouseButton1Click:Fire() -- close
+			dm.advanceClock(2)
+			gui.BUILD.MouseButton1Click:Fire() -- reopen and actually recover on server
+			expect.equal(attempts, 2)
+			expect.truthy(plots.world.plotRefs[plotId].plotModel:FindFirstChild("Building_1"))
 			local function clickHome()
 				for _, child in gui.Catalogue.Blueprints:GetChildren() do
 					if child:IsA("TextButton") and string.find(child.Text, "Courtyard Home") then
@@ -111,10 +143,10 @@ return function(dm, describe, expect)
 				KeyCode = dm.Enum.KeyCode.Unknown,
 			}, false)
 			local snapshot = data.getSnapshot(player)
-			expect.equal(#snapshot.cityLayout.pieces, 1)
-			expect.equal(snapshot.cityLayout.pieces[1].r, 1)
+			expect.equal(#snapshot.cityLayout.pieces, 2)
+			expect.equal(snapshot.cityLayout.pieces[2].r, 1)
 			expect.truthy(
-				plots.world.plotRefs[plotId].plotModel:FindFirstChild("Building_1") ~= nil
+				plots.world.plotRefs[plotId].plotModel:FindFirstChild("Building_2") ~= nil
 			)
 			gui.BUILD.MouseButton1Click:Fire()
 			clickHome()
@@ -127,7 +159,7 @@ return function(dm, describe, expect)
 			}, false)
 			dm.RunService.RenderStepped:Fire()
 			gui.PlacementControls.PLACE.MouseButton1Click:Fire()
-			expect.equal(#data.getSnapshot(player).cityLayout.pieces, 2)
+			expect.equal(#data.getSnapshot(player).cityLayout.pieces, 3)
 			for _, name in { "GetBuildingState", "PlaceBuilding", "RemoveBuilding" } do
 				remotes[name].OnServerInvoke = previous[name]
 			end

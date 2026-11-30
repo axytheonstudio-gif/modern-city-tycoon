@@ -80,6 +80,21 @@ local function readDomain(response: any): (any?, string?)
 	return domain.value, nil
 end
 
+local function recoveryMessage(err: string?): string
+	if err == "invalid_saved_layout" then
+		return "Your saved city could not be validated. No buildings were removed; contact support."
+	elseif err == "restore_cleanup_failed" then
+		return "City recovery could not safely clean up. Please rejoin or contact support."
+	elseif err == "restore_retry_exhausted" then
+		return "City recovery limit reached. Please rejoin to try again or contact support."
+	elseif err == "restore_failed" or err == "restore_retry_later" then
+		return "City recovery temporarily failed. Wait a few seconds, then close and reopen Build to retry."
+	elseif err == "busy" then
+		return "City recovery is in progress. Close and reopen Build to check again."
+	end
+	return "Your plot is not ready (" .. tostring(err) .. "). Close and reopen Build to retry."
+end
+
 local function refresh(announce: boolean?)
 	if busy then
 		return
@@ -90,9 +105,7 @@ local function refresh(announce: boolean?)
 		busy = false
 		if value == nil then
 			setState(nil)
-			message(
-				"Your plot is not ready (" .. tostring(err) .. "). Close and reopen Build to retry."
-			)
+			message(recoveryMessage(err))
 			return
 		end
 		setState(value)

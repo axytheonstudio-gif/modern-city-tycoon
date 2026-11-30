@@ -1206,6 +1206,9 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 		DataStoreService = services.DataStoreService,
 		MessagingService = services.MessagingService,
 		dataStores = dataStores,
+		readSource = function(path: string): string?
+			return files[path]
+		end,
 		requireModule = customRequire,
 		createMockPlayer = createMockPlayer,
 		newSignal = makeSignalStub,

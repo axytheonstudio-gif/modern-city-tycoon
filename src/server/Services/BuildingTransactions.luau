@@ -21,6 +21,7 @@ export type Options = {
 	-- Explicit temporary economy switch. True is not supported until an approved
 	-- transaction interface exists; do not silently treat an unset price as zero.
 	economyEnabled: boolean,
+	clock: (() -> number)?, -- Monotonic clock, injectable for deterministic tests.
 }
 
 type Session = {
@@ -29,13 +30,18 @@ type Session = {
 }
 
 local BuildingTransactions = {}
+local MAX_RESTORE_ATTEMPTS = 3 -- Initial attempt included; reset on session release.
+local RESTORE_RETRY_DELAY = 2 -- seconds after a transient render failure.
+local MAX_SAFE_INTEGER = 9007199254740991
 
 function BuildingTransactions.create(options: Options): any
 	local data = options.dataService
 	local plots = options.plotManager
 	local renderer = options.renderer
+	local clock = options.clock or os.clock
 	local sessions: { [Player]: Session } = {}
 	local busy: { [Player]: boolean } = {}
+	local failures: { [Player]: { attempts: number, nextRetry: number, permanent: string? } } = {}
 	local epochs: { [Player]: number } = setmetatable({}, { __mode = "k" }) :: any
 	local coordinator = {}
 
@@ -47,19 +53,21 @@ function BuildingTransactions.create(options: Options): any
 		return state ~= nil and state.ownerUserId == player.UserId
 	end
 
-	local function destroyModel(model: PreparedModel)
+	local function destroyModel(model: PreparedModel): boolean
 		local ok, err = pcall(function()
 			model:destroy()
 		end)
 		if not ok then
 			warn("[BuildingTransactions] Failed to clean staged model: " .. tostring(err))
 		end
+		return ok
 	end
 
 	function coordinator.stop(_self: any, player: Player)
 		epochs[player] = (epochs[player] or 0) + 1
 		local session = sessions[player]
 		sessions[player] = nil
+		failures[player] = nil
 		if session ~= nil then
 			for _, model in session.models do
 				destroyModel(model)
@@ -67,8 +75,8 @@ function BuildingTransactions.create(options: Options): any
 		end
 	end
 
-	-- Restore only after plot assignment and profile load. A single invalid saved
-	-- record aborts restoration; none is dropped or repaired by this module.
+	-- The initial lifecycle attempt and owner-initiated recovery share the same lock,
+	-- budget and validation. Never mutate saved data during restoration.
 	function coordinator.start(_self: any, player: Player): any
 		if busy[player] then
 			return { ok = false, err = "busy" }
@@ -76,33 +84,66 @@ function BuildingTransactions.create(options: Options): any
 		if sessions[player] ~= nil then
 			return { ok = false, err = "already_started" }
 		end
-		local plotId = plots:getAssignedPlotId(player.UserId)
-		if plotId == nil or not owns(player, plotId) then
-			return { ok = false, err = "no_owned_plot" }
-		end
-		local snapshot = data.getSnapshot(player)
-		if snapshot == nil then
-			return { ok = false, err = "profile_not_loaded" }
-		end
-		local city = snapshot.cityLayout
-		local layout = PlacementPlan.buildLayout(city.pieces)
-		if layout == nil then
-			return { ok = false, err = "invalid_saved_layout" }
-		end
-		for _, piece in city.pieces do
-			if piece.uid >= city.nextUid then
-				return { ok = false, err = "invalid_saved_layout" }
-			end
-		end
 		busy[player] = true
 		local epoch = epochs[player] or 0
 		local models: { [number]: PreparedModel } = {}
-		local ok = pcall(function()
+		local ok, result = pcall(function(): any
+			if not data.isLoaded(player) then
+				return { ok = false, err = "profile_not_loaded" }
+			end
+			local plotId = plots:getAssignedPlotId(player.UserId)
+			if plotId == nil or not owns(player, plotId) then
+				return { ok = false, err = "no_owned_plot" }
+			end
+			local failure = failures[player]
+			if failure ~= nil then
+				if failure.permanent ~= nil then
+					return { ok = false, err = failure.permanent }
+				end
+				if failure.attempts >= MAX_RESTORE_ATTEMPTS then
+					return { ok = false, err = "restore_retry_exhausted" }
+				end
+				if clock() < failure.nextRetry then
+					return { ok = false, err = "restore_retry_later" }
+				end
+			end
+			local snapshot = data.getSnapshot(player)
+			if snapshot == nil then
+				return { ok = false, err = "profile_not_loaded" }
+			end
+			local city = snapshot.cityLayout
+			local nextUid = if type(city) == "table" then city.nextUid else nil
+			local validUid = type(nextUid) == "number"
+				and nextUid == nextUid
+				and nextUid >= 1
+				and nextUid <= MAX_SAFE_INTEGER - 1
+				and nextUid == math.floor(nextUid)
+			local layout = if validUid then PlacementPlan.buildLayout(city.pieces) else nil
+			if layout ~= nil then
+				for _, piece in city.pieces do
+					if piece.uid >= nextUid then
+						layout = nil
+						break
+					end
+				end
+			end
+			if layout == nil then
+				-- A corrupt/unsupported layout is cached until profile release; no retry
+				-- loop, migration or data repair is attempted here.
+				if (epochs[player] or 0) == epoch then
+					failures[player] =
+						{ attempts = 0, nextRetry = 0, permanent = "invalid_saved_layout" }
+				end
+				return { ok = false, err = "invalid_saved_layout" }
+			end
+			if (epochs[player] or 0) ~= epoch or not owns(player, plotId) then
+				return { ok = false, err = "no_owned_plot" }
+			end
 			for _, piece in city.pieces do
 				local model = renderer:prepare(plotId, piece)
 				models[piece.uid] = model
 			end
-			if not owns(player, plotId) then
+			if (epochs[player] or 0) ~= epoch or not owns(player, plotId) then
 				error("ownership_changed")
 			end
 			for _, model in models do
@@ -111,21 +152,47 @@ function BuildingTransactions.create(options: Options): any
 			if (epochs[player] or 0) ~= epoch or not owns(player, plotId) then
 				error("session_changed")
 			end
+			sessions[player] = { plotId = plotId, models = models }
+			failures[player] = nil
+			return { ok = true }
 		end)
-		busy[player] = nil
 		if not ok then
+			local cleaned = true
 			for _, model in models do
-				destroyModel(model)
+				if not destroyModel(model) then
+					cleaned = false
+				end
 			end
-			return { ok = false, err = "restore_failed" }
+			local err = if cleaned then "restore_failed" else "restore_cleanup_failed"
+			if (epochs[player] or 0) == epoch then
+				local previous = failures[player]
+				local attempts = (if previous then previous.attempts else 0) + 1
+				failures[player] = {
+					attempts = attempts,
+					nextRetry = clock() + RESTORE_RETRY_DELAY,
+					permanent = if cleaned then nil else err,
+				}
+			end
+			result = { ok = false, err = err }
 		end
-		sessions[player] = { plotId = plotId, models = models }
-		return { ok = true }
+		busy[player] = nil
+		return result
 	end
 
-	-- Only the owner receives their own data, and callers receive DataService's copy.
-	function coordinator.getState(_self: any, player: Player): any
+	-- A missing session triggers the same bounded restoration, never a client-selected
+	-- plot or player. Only report state after the server has completed restoration.
+	function coordinator.getState(self: any, player: Player): any
+		if busy[player] then
+			return { ok = false, err = "busy" }
+		end
 		local session = sessions[player]
+		if session == nil then
+			local restored = self:start(player)
+			if not restored.ok then
+				return restored
+			end
+			session = sessions[player]
+		end
 		if session == nil or not owns(player, session.plotId) then
 			return { ok = false, err = "no_owned_plot" }
 		end
@@ -144,12 +211,12 @@ function BuildingTransactions.create(options: Options): any
 	end
 
 	function coordinator.place(_self: any, player: Player, id: any, x: any, z: any, r: any): any
+		if busy[player] then
+			return { ok = false, err = "busy" }
+		end
 		local session = sessions[player]
 		if session == nil or not owns(player, session.plotId) then
 			return { ok = false, err = "no_owned_plot" }
-		end
-		if busy[player] then
-			return { ok = false, err = "busy" }
 		end
 		local snapshot = data.getSnapshot(player)
 		if snapshot == nil then
@@ -203,6 +270,9 @@ function BuildingTransactions.create(options: Options): any
 	end
 
 	function coordinator.remove(_self: any, player: Player, uid: any): any
+		if busy[player] then
+			return { ok = false, err = "busy" }
+		end
 		local session = sessions[player]
 		if session == nil or not owns(player, session.plotId) then
 			return { ok = false, err = "no_owned_plot" }
@@ -219,9 +289,6 @@ function BuildingTransactions.create(options: Options): any
 		local model = session.models[uid]
 		if model == nil then
 			return { ok = false, err = "not_found" }
-		end
-		if busy[player] then
-			return { ok = false, err = "busy" }
 		end
 		busy[player] = true
 		local domainErr: string? = nil
