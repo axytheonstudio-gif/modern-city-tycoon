@@ -64,7 +64,7 @@ Three validated endpoints were added to `Contract.luau`, each with a finite rate
 * **Undo / Redo** bar shows live server counts and is hidden while a placement or move preview is active.
 * **Move mode** reuses the placement toolbar with a `MOVE` confirm; `Q`/`E` rotate, click confirms, `Escape`/right-click cancels.
 * An **ⓘ** button opens the card for the building under the cursor.
-* All buttons are ≥48 px, so the existing touch-target rule still holds.
+* Touch targets are ≥48 px throughout. The owned-building card actions were originally 34 px; they are now 48 px with the card height derived from the control height, so nothing overlaps. This is asserted from the rendered instances; it has **not** been verified on physical hardware.
 
 ## Persistence and economy
 
@@ -72,7 +72,7 @@ No schema change was required: `cityLayout.pieces`, `nextUid` and `progression.u
 
 ## Automated verification
 
-* Real Luau VM suite (Luau v739 via `@luau-rs/luau`): **90 passed, 0 failed** — up from 49 in Phase 2 and 82 before the correctness review. All Phase 2 specs still pass.
+* Real Luau VM suite (Luau v739 via `@luau-rs/luau`): **99 passed, 0 failed** — up from 49 in Phase 2, 82 before the correctness review and 90 before the eviction cleanup. All Phase 2 specs still pass.
 * New coverage: relocation planning (self-overlap, single-cell shifts, rotation in place, unlock, bounds, unknown uid, no caller mutation, agreement with Paddock `Layout.move`); bounded history (bounds, inverses, branch discard, peek/commit separation); information view-model (rotated footprint, malformed records, ordering); and transactional integration (move, rejected overlap, foreign uid, undo/redo of place and remove, symmetric move round-trip, stale sequence, empty stacks, required live session, failed-mutation rollback, retry after failure).
 * `python3 tools/verify_foundation.py` passes, including a new guard that keeps the optional local VM tooling out of `wally.toml`, `rokit.toml` and any addressed module source.
 * CI runs the pinned Lune/StyLua/Selene/Rojo/luau-lsp toolchain unchanged; `.github/workflows/ci.yml` is byte-identical to the Phase 2 baseline.
@@ -86,7 +86,11 @@ Each row below is the run for **that exact commit**, not a later or earlier head
 | `86385d3` | Phase 2.1 feature (after formatting and analysis fixes) | run [46364179196](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46364179196) — all gates pass |
 | `68f4a14` | Correctness review: rollback lifecycle and client history sync | superseded by `8be90c5` before it went green |
 | `8be90c5` | Review fixes completed (Selene and `luau-lsp` corrections) | run [46415475022](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46415475022) — all gates pass |
-| `d01653d` | This report updated with the review record | run [46415602185](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46415602185) — all gates pass |
+| `d01653d` | Report updated with the review record | run [46415602185](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46415602185) — all gates pass |
+| `d1d0c88` | Report records the documentation commit's run | reviewed head for the eviction pass |
+| `e0f4e31` | History eviction cleanup and 48 px mobile controls | superseded by `454cbe7` before it went green |
+| `967093d` | Selene corrections for the eviction pass | superseded by `454cbe7` before it went green |
+| `454cbe7` | Eviction pass complete (`luau-lsp` narrowing in `trim`) | run [46445997571](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/46445997571) — all gates pass |
 
 Intermediate runs earlier on this branch (`46361479490` for the Selene finding and `46363775543` for the `luau-lsp` narrowing fixes) were each on an earlier head, not on `86385d3`, and are not evidence for this tree.
 
@@ -136,15 +140,69 @@ A separate ledger records instances whose destruction failed, and `ensureModel` 
 | Stale-sequence rejection still works | *refuses stale sequences and empty stacks* (unchanged) |
 | Unavailable undo/redo is refused and shown | *renders history counts and blocks unavailable undo and redo* |
 
+## Correction: history eviction memory release
+
+The review found that the bounded history could leak world models. This section records the defect, the correction and the coverage.
+
+### Defect — discarded history entries were the last reference to a model
+
+`BuildHistory` is bounded to 16 actions, but it discarded entries silently in four places: `record()` cleared the entire redo branch and trimmed the oldest undo entry, and `commitUndo`/`commitRedo` trimmed the far end of the stack they grew. A detached world model is kept alive precisely because a history entry can restore it, so whenever an entry referencing a building that no longer exists in the saved layout was discarded, `session.models[uid]` kept pointing at an instance nothing could ever restore or release.
+
+Two cases were reachable in ordinary play:
+
+* Undo a `place`, then perform any new action. The redo branch dies, and the detached instance it held becomes unreachable.
+* Remove a building (the instance is detached and kept for undo), then perform 16 more actions. The removal entry falls off the undo stack and the detached instance is orphaned.
+
+Both also occurred during redo-stack overflow and when a redo commit pushed an undo entry off the far end.
+
+### Correction
+
+`BuildHistory` now reports every discard instead of hiding it. `record()` returns the cleared redo branch plus any undo entry pushed past the bound; `commitUndo` and `commitRedo` return `{ operation, discarded }`. The bound remains 16 and no call site can lose an eviction.
+
+The coordinator keeps a `layout` view of which uids the authoritative saved layout contains, mirrored from every snapshot it reads and updated in the `place`, `remove` and history-operation commit paths. `releaseDiscardedModels` then releases an evicted entry's model only when all three conditions hold:
+
+1. no surviving entry on **either** stack still names that uid;
+2. the saved layout no longer contains it;
+3. the instance is **detached**.
+
+The mapping is cleared only when `session.models[uid]` still points at that exact instance, so a mapping replaced by a newer operation is never dropped. An attached model is never destroyed by cleanup, which keeps the rendered city and the saved city in step. Cleanup is wired into all five paths: `place`, `move`, `remove`, `commitUndo` and `commitRedo`. If cleanup fails, the plot is quarantined and the call returns `restore_cleanup_failed` rather than reporting a success that leaked an instance. The earlier rollback and destroyed-instance protections are untouched.
+
+### Mobile controls
+
+The owned-building card created `MOVE`, `INFO` and `REMOVE` at 34 px, below the 48 px minimum touch target. All three are now 48 px. The card height is derived from the control height plus padding (`10 + 20 + 4 + 16 + 8 + 48 + 10 = 116`), so controls cannot overlap the title, the meta row or each other, and the three actions share one row as equal thirds with a gap. Labels stay at 12 px bold, the existing theme colours are unchanged, and the card still uses scale-based widths so it reflows with the panel. The metric is exposed as `BuildingHud.MIN_TOUCH_TARGET` and asserted from the rendered instances, not from the constant alone.
+
+**Not tested:** physical mobile hardware, touch input latency, and safe-area behaviour on notched devices. The dimension assertions are automated; ergonomics are not.
+
+### Regression coverage
+
+**99 passed, 0 failed** (90 before this pass). Every new spec asserts model lifecycle — live and destroyed instance counts compared against the saved layout — not merely stack depth.
+
+| Reviewed requirement | Test |
+| --- | --- |
+| Undo of a placement, then a new action clears redo and cleans the orphaned model | *cleans the orphaned model when a new action clears the redo branch* |
+| Redo-stack depth eviction cleans detached models | *evicts detached models when the redo stack exceeds its bound* |
+| Undo-stack eviction cleans a removed building's model | *evicts a removed building's model when the undo stack exceeds its bound* |
+| Active attached buildings survive eviction | *keeps attached buildings alive across history eviction* |
+| No stale references after repeated cycles | *leaves no stale model references after repeated place/undo/new-action cycles* |
+| Cleanup failure quarantines the plot | *quarantines the plot when eviction cleanup fails* |
+| Bound stays at 16 | *keeps the history bound at 16 while cleaning* |
+| Every discard is reported | *reports every entry it discards* |
+| 48 px controls, no overlap, still functional | *sizes owned-building controls to the minimum touch target* |
+
+Each new spec was executed against the pre-fix code first: reverting the cleanup made five of them fail, and reverting the touch target made the dimension spec fail. None of them passes vacuously.
+
 ## Changed files
 
 * **New:** `src/shared/Buildings/{MovePlan,BuildHistory,BuildingInfo}.luau`.
 * **Modified:** `src/server/Services/BuildingTransactions.luau` (move/undo/redo, staging, atomicity), `src/server/World/BuildingRenderer.luau` (`detach`, `move`), `src/server/init.server.luau` and `src/client/init.client.luau` (indices, bindings, protocol), `src/shared/Net/Contract.luau`, `src/client/Controllers/BuildingController.luau`, `src/client/UI/BuildingHud.luau`.
 * **Tests:** `tests/specs/building_{move,history,info,manage}.spec.luau` (new), `tests/specs/protocol_version.spec.luau`, `tests/harness.luau` and `tests/run.luau` (per-spec isolation, retryable module loads, package self-require).
 * **Tooling/docs:** `tools/local_lune_host.mjs` (optional local VM host), `tools/verify_foundation.py` guard, `THIRD_PARTY_NOTICES.md`, this report.
+* **Eviction pass:** `src/shared/Buildings/BuildHistory.luau` (eviction reporting), `src/server/Services/BuildingTransactions.luau` (layout mirror and release), `src/client/UI/BuildingHud.luau` (48 px controls, `MIN_TOUCH_TARGET`), and the corresponding specs.
 
 ## Remaining work and Studio test plan
 
 Not performed: interactive Studio testing, physical mobile testing, multi-client servers, live DataStore behaviour, and measurement of replication cost for a fully populated plot.
+
+Specifically still owed for this pass: confirming the 48 px controls are comfortable on real handsets in portrait and landscape, that the owned-building card scrolls without clipping on small screens, that long session histories stay flat in memory while playing (the spec proves the invariant, not the live client), and that `Instance:Destroy()` on a detached model behaves as the fake renderer assumes.
 
 Before release, verify: move/rotate via mouse and touch on varied screen sizes; undo/redo immediately after each operation type; undo after rejoining (history is intentionally empty); attempts to move onto a neighbour's footprint and across plot edges; two clients on one plot; and a deliberately failed save to confirm the plot quarantine path surfaces as an error rather than a silent duplicate.
