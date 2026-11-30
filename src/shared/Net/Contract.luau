@@ -140,6 +140,35 @@ local ENDPOINTS: EndpointMap = Contract.validateDefinitions({
 		allowConcurrentInvoke = false,
 	}),
 
+	GetBuildingState = table.freeze({
+		kind = "Function" :: "Function",
+		direction = "ClientToServer" :: "ClientToServer",
+		argValidators = table.freeze({}),
+		rateLimit = table.freeze({ capacity = 4, refillPerSecond = 1 }),
+		allowConcurrentInvoke = false,
+	}),
+
+	PlaceBuilding = table.freeze({
+		kind = "Function" :: "Function",
+		direction = "ClientToServer" :: "ClientToServer",
+		argValidators = table.freeze({
+			Validators.identifier(64),
+			Validators.safeInteger(0, 23),
+			Validators.safeInteger(0, 23),
+			Validators.quarterTurn(),
+		}),
+		rateLimit = table.freeze({ capacity = 3, refillPerSecond = 1 }),
+		allowConcurrentInvoke = false,
+	}),
+
+	RemoveBuilding = table.freeze({
+		kind = "Function" :: "Function",
+		direction = "ClientToServer" :: "ClientToServer",
+		argValidators = table.freeze({ Validators.safeInteger(1, nil) }),
+		rateLimit = table.freeze({ capacity = 3, refillPerSecond = 1 }),
+		allowConcurrentInvoke = false,
+	}),
+
 	ProfileSnapshot = table.freeze({
 		kind = "Event" :: "Event",
 		direction = "ServerToClient" :: "ServerToClient",

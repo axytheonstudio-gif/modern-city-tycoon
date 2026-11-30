@@ -1,5 +1,5 @@
 --!strict
--- Server-only session transaction coordinator. Not registered in the live game yet.
+-- Server-only session transaction coordinator used by BuildingService.
 -- Renderer and DataService callbacks must not yield: the profile draft and world
 -- changes are coordinated within one non-yielding DataService.mutate invocation.
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -121,6 +121,26 @@ function BuildingTransactions.create(options: Options): any
 		end
 		sessions[player] = { plotId = plotId, models = models }
 		return { ok = true }
+	end
+
+	-- Only the owner receives their own data, and callers receive DataService's copy.
+	function coordinator.getState(_self: any, player: Player): any
+		local session = sessions[player]
+		if session == nil or not owns(player, session.plotId) then
+			return { ok = false, err = "no_owned_plot" }
+		end
+		local snapshot = data.getSnapshot(player)
+		if snapshot == nil then
+			return { ok = false, err = "profile_not_loaded" }
+		end
+		return {
+			ok = true,
+			value = {
+				plotId = session.plotId,
+				cityLayout = snapshot.cityLayout,
+				unlockedBlueprints = snapshot.progression.unlockedBlueprints,
+			},
+		}
 	end
 
 	function coordinator.place(_self: any, player: Player, id: any, x: any, z: any, r: any): any

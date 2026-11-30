@@ -52,7 +52,7 @@ return function(dm, describe, expect)
 		return coordinator, plotManager, renderer, data, owners
 	end
 
-	describe("Building transactions (not yet connected to live gameplay)", function(it)
+	describe("Building transactions", function(it)
 		DataService:Init()
 		DataService:Start()
 

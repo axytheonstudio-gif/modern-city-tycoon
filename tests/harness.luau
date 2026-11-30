@@ -161,13 +161,37 @@ cframeMeta.__mul = function(lhs: any, rhs: any)
 		local wx = lhs.X + r.X * rhs.X + u.X * rhs.Y + bk.X * rhs.Z
 		local wy = lhs.Y + r.Y * rhs.X + u.Y * rhs.Y + bk.Y * rhs.Z
 		local wz = lhs.Z + r.Z * rhs.X + u.Z * rhs.Y + bk.Z * rhs.Z
-		return makeCFrameWithBasis(makeVector3(wx, wy, wz), r, u, lhs.LookVector, nil)
+		local function rotate(v: any)
+			return makeVector3(
+				r.X * v.X + u.X * v.Y + bk.X * v.Z,
+				r.Y * v.X + u.Y * v.Y + bk.Y * v.Z,
+				r.Z * v.X + u.Z * v.Y + bk.Z * v.Z
+			)
+		end
+		return makeCFrameWithBasis(
+			makeVector3(wx, wy, wz),
+			rotate(rhs.RightVector),
+			rotate(rhs.UpVector),
+			rotate(rhs.LookVector),
+			nil
+		)
 	end
 	return lhs
 end
 
 local CFrameGlobal = table.freeze({
 	new = makeCFrame,
+	Angles = function(x: number, y: number, z: number)
+		assert(x == 0 and z == 0, "headless CFrame.Angles supports yaw only")
+		local c, s = math.cos(y), math.sin(y)
+		return makeCFrameWithBasis(
+			makeVector3(0, 0, 0),
+			makeVector3(c, 0, -s),
+			makeVector3(0, 1, 0),
+			makeVector3(-s, 0, -c),
+			nil
+		)
+	end,
 	lookAt = function(atPos: any, lookAtPos: any, upAxis: any?)
 		assert(
 			type(atPos) == "table" and rawget(atPos, "__robloxType") == "Vector3",
