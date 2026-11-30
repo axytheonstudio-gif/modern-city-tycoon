@@ -31,6 +31,12 @@ return function(dm, describe, expect)
 			expect.falsy(catalog.validate(bad))
 			bad.cost = -1
 			expect.falsy(catalog.validate(bad))
+			bad.cost = nil
+			bad.height = 120
+			expect.falsy(catalog.validate(bad))
+			bad.height = 18
+			bad.maxTier = 51
+			expect.falsy(catalog.validate(bad))
 		end)
 
 		it("snaps consistently on every plot and rotates all four orientations", function()

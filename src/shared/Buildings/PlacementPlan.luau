@@ -39,7 +39,7 @@ function PlacementPlan.buildLayout(pieces: { any }): (any?, string?)
 			or not whole(piece.x, 0, 23)
 			or not whole(piece.z, 0, 23)
 			or not whole(piece.r, 0, 3)
-			or not whole(piece.tier, 1, 100)
+			or not whole(piece.tier, 1, 50)
 		then
 			return nil, "invalid_saved_layout"
 		end

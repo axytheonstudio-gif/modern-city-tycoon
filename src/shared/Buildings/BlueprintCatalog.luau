@@ -59,9 +59,11 @@ function Catalog.validate(def: any): (boolean, string?)
 	if
 		not whole(def.width, 1, 24)
 		or not whole(def.depth, 1, 24)
-		or not whole(def.height, 1, 120)
+		-- The ground surface is at y=0.6 and the plot vertical limit is y=120.
+		or not whole(def.height, 1, 119)
 		or not whole(def.maxCount, 1, 64)
-		or not whole(def.maxTier, 1, 100)
+		-- Keep tiers within ProfileSchema's existing 1..50 range.
+		or not whole(def.maxTier, 1, 50)
 	then
 		return false, "invalid_dimensions_or_limits"
 	end

@@ -1208,6 +1208,7 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 		dataStores = dataStores,
 		requireModule = customRequire,
 		createMockPlayer = createMockPlayer,
+		newSignal = makeSignalStub,
 		setFriends = function(userIdA: number, userIdB: number, areFriends: boolean)
 			friendPairs[makeFriendKey(userIdA, userIdB)] = if areFriends then true else nil
 		end,

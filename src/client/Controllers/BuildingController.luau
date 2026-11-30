@@ -107,6 +107,8 @@ local function rotate(delta: number)
 	local def = Catalog.get(selected)
 	if def ~= nil and def.rotatable then
 		rotation = (rotation + delta) % 4
+		validTarget = false
+		previewKey = nil
 	end
 end
 
@@ -197,10 +199,26 @@ end
 
 local function updatePreview()
 	local model, id = ghost, selected
-	local camera = Workspace.CurrentCamera
-	if model == nil or id == nil or state == nil or camera == nil then
+	if model == nil or id == nil then
 		validTarget = false
 		previewKey = nil
+		return
+	end
+	local camera = Workspace.CurrentCamera
+	local function invalidate(reason: string)
+		validTarget = false
+		previewKey = nil
+		for _, part in model:GetDescendants() do
+			if part:IsA("BasePart") and part.Name ~= "Pivot" then
+				part.Color = Color3.fromRGB(240, 94, 87)
+			end
+		end
+		if hud ~= nil then
+			hud:setValidity(false, reason)
+		end
+	end
+	if state == nil or camera == nil then
+		invalidate("Aim at your plot")
 		return
 	end
 	local def = Catalog.get(id)
@@ -212,23 +230,17 @@ local function updatePreview()
 	end
 	local pointer = if usingTouch then touchPoint else UserInputService:GetMouseLocation()
 	if pointer == nil then
-		validTarget = false
-		previewKey = nil
-		hud:setValidity(false, "Tap the plot to position your building")
+		invalidate("Tap the plot to position your building")
 		return
 	end
 	local ray = camera:ScreenPointToRay(pointer.X, pointer.Y)
 	if math.abs(ray.Direction.Y) < 0.00001 then
-		validTarget = false
-		previewKey = nil
-		hud:setValidity(false, "Aim at your plot")
+		invalidate("Aim at your plot")
 		return
 	end
 	local distance = (0.6 - ray.Origin.Y) / ray.Direction.Y
 	if distance <= 0 or distance > 5000 then
-		validTarget = false
-		previewKey = nil
-		hud:setValidity(false, "Aim at your plot")
+		invalidate("Aim at your plot")
 		return
 	end
 	local worldX = ray.Origin.X + ray.Direction.X * distance
@@ -292,6 +304,7 @@ function BuildingController:Init()
 		then
 			requestCancel()
 		elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+			updatePreview()
 			confirm()
 		end
 	end)
@@ -319,7 +332,10 @@ function BuildingController:Start()
 		onSelect = selectBlueprint,
 		onRemove = remove,
 		onRotate = rotate,
-		onConfirm = confirm,
+		onConfirm = function()
+			updatePreview()
+			confirm()
+		end,
 		onCancel = requestCancel,
 	})
 	local lastWidth, lastHeight = 0, 0
