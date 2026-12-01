@@ -7,13 +7,14 @@
 
 local Players = game:GetService("Players")
 
+local BuildingService = require(script.Services.BuildingService)
 local DataService = require(script.Services.DataService)
 local PlotService = require(script.Services.PlotService)
 local ServerNet = require(script.Net.ServerNet)
 local ServiceRegistry = require(script.Core.ServiceRegistry)
 local VehiclePhysicsGuard = require(script.Security.VehiclePhysicsGuard)
 
-local PROTOCOL_VERSION = "0.2.0-phase1"
+local PROTOCOL_VERSION = "0.4.0-phase2.1"
 
 -- 1. Provision validated RemoteEvents & RemoteFunctions before services start.
 ServerNet.init()
@@ -39,6 +40,7 @@ end)
 local registry = ServiceRegistry.create()
 registry:register(DataService)
 registry:register(PlotService)
+registry:register(BuildingService)
 
 -- 4. Bind validated endpoints.
 ServerNet.onEvent("ClientReady", function(player: Player)
@@ -68,6 +70,36 @@ end)
 
 ServerNet.onFunction("RequestVisitPlot", function(player: Player, destinationId: string)
 	return PlotService.getLiveManager():requestVisit(player, destinationId)
+end)
+
+ServerNet.onFunction("GetBuildingState", function(player: Player)
+	return BuildingService.getLiveManager():getState(player)
+end)
+
+ServerNet.onFunction(
+	"PlaceBuilding",
+	function(player: Player, id: string, x: number, z: number, r: number)
+		return BuildingService.getLiveManager():place(player, id, x, z, r)
+	end
+)
+
+ServerNet.onFunction("RemoveBuilding", function(player: Player, uid: number)
+	return BuildingService.getLiveManager():remove(player, uid)
+end)
+
+ServerNet.onFunction(
+	"MoveBuilding",
+	function(player: Player, uid: number, x: number, z: number, r: number)
+		return BuildingService.getLiveManager():move(player, uid, x, z, r)
+	end
+)
+
+ServerNet.onFunction("UndoBuildingAction", function(player: Player, sequence: number)
+	return BuildingService.getLiveManager():undo(player, sequence)
+end)
+
+ServerNet.onFunction("RedoBuildingAction", function(player: Player, sequence: number)
+	return BuildingService.getLiveManager():redo(player, sequence)
 end)
 
 DataService.ProfileLoaded:Connect(function(player: Player, snapshot: any)

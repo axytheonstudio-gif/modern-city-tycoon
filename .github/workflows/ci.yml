@@ -39,6 +39,7 @@ jobs:
       - name: Check formatting (StyLua)
         run: |
           stylua --check \
+            src/shared/Buildings \
             src/shared/Core \
             src/shared/Data \
             src/shared/Net \
@@ -55,10 +56,26 @@ jobs:
             tests
 
       - name: Lint authored code (Selene)
-        run: selene src
+        run: |
+          set +e
+          output=$(selene src 2>&1)
+          status=$?
+          printf '%s\n' "$output"
+          if [ "$status" -ne 0 ]; then
+            output=${output//'%'/'%25'}
+            output=${output//$'\r'/'%0D'}
+            output=${output//$'\n'/'%0A'}
+            echo "::error::$output"
+          fi
+          exit "$status"
 
       - name: Run headless automated specs (Lune)
-        run: lune run tests/run
+        run: |
+          set -o pipefail
+          lune run tests/run | tee "$RUNNER_TEMP/lune-specs.log"
+          summary=$(grep 'Automated Specs Summary:' "$RUNNER_TEMP/lune-specs.log" | tail -1)
+          test -n "$summary"
+          echo "::notice::$summary"
 
       - name: Build Rojo place artifacts (Main + Isolated A-Chassis Sandbox)
         run: |
@@ -66,3 +83,31 @@ jobs:
           rojo build default.project.json -o build/modern-city-tycoon.rbxlx
           rojo build achassis-sandbox.project.json -o build/achassis-sandbox.rbxlx
           python3 tools/verify_rbxlx.py
+
+      # Pinned MIT-licensed analyzer and matching Roblox definitions; CI-only tooling.
+      - name: Roblox-aware Luau analysis
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          gh release download 1.70.1 -R JohnnyMorganz/luau-lsp -p 'luau-lsp-linux-x86_64.zip' -D "$RUNNER_TEMP"
+          echo '1a2ea1ae4f98f8946cefd970a4b54853e11ab4775e6932faa7f60cf920346567  '"$RUNNER_TEMP"'/luau-lsp-linux-x86_64.zip' | sha256sum -c -
+          unzip -o "$RUNNER_TEMP/luau-lsp-linux-x86_64.zip" -d "$RUNNER_TEMP/luau-lsp"
+          gh api 'repos/JohnnyMorganz/luau-lsp/contents/scripts/globalTypes.d.luau?ref=0382dc76ca9b73df3c8e7c9cd85a8dd493cbd0ae' --jq .content | base64 -d > "$RUNNER_TEMP/roblox-types.d.luau"
+          rojo sourcemap default.project.json -o "$RUNNER_TEMP/sourcemap.json"
+          set +e
+          output=$("$RUNNER_TEMP/luau-lsp/luau-lsp" analyze --platform=roblox --definitions="$RUNNER_TEMP/roblox-types.d.luau" --sourcemap="$RUNNER_TEMP/sourcemap.json" --ignore='**/Vendor/**' src 2>&1)
+          status=$?
+          printf '%s\n' "$output"
+          if [ "$status" -ne 0 ]; then
+            for i in {1..8}; do
+              [ -n "$output" ] || break
+              chunk=${output:0:2500}
+              output=${output:2500}
+              chunk=${chunk//'%'/'%25'}
+              chunk=${chunk//$'\r'/'%0D'}
+              chunk=${chunk//$'\n'/'%0A'}
+              echo "::warning::Part $i: $chunk"
+            done
+          fi
+          exit "$status"
