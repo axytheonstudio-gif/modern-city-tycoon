@@ -356,6 +356,97 @@ function ProfileSchema.validate(candidate: any): (boolean, string?)
 	return true, nil
 end
 
+--[[
+	Validates the wire-facing ClientProfileSnapshot (which intentionally omits
+	server-only `processedReceipts`). Used by the client cache before trusting any
+	replicated payload; returns a boolean only so malformed data never throws.
+]]
+function ProfileSchema.validateClientSnapshot(candidate: any): boolean
+	if not t.table(candidate) then
+		return false
+	end
+	if not Validators.safeInteger(1, CURRENT_SCHEMA_VERSION)(candidate.schemaVersion) then
+		return false
+	end
+	local wallet = candidate.wallet
+	if
+		not t.table(wallet)
+		or not nonNegativeSafeInt(wallet.cash)
+		or not nonNegativeSafeInt(wallet.lifetimeCashEarned)
+	then
+		return false
+	end
+	local prog = candidate.progression
+	if
+		not t.table(prog)
+		or not positiveSafeInt(prog.level)
+		or not nonNegativeSafeInt(prog.xp)
+		or not t.table(prog.unlockedBlueprints)
+		or not t.table(prog.completedMilestones)
+	then
+		return false
+	end
+	for bpId, unlocked in prog.unlockedBlueprints do
+		if not idValidator(bpId) or type(unlocked) ~= "boolean" then
+			return false
+		end
+	end
+	for msId, timestamp in prog.completedMilestones do
+		if not idValidator(msId) or not nonNegativeSafeInt(timestamp) then
+			return false
+		end
+	end
+	local layout = candidate.cityLayout
+	if
+		not t.table(layout)
+		or not positiveSafeInt(layout.nextUid)
+		or not t.table(layout.pieces)
+		or not isContiguousArray(layout.pieces)
+	then
+		return false
+	end
+	local seenUids: { [number]: boolean } = {}
+	for _, piece in layout.pieces do
+		local okPiece = validatePlacedPiece(piece)
+		if not okPiece or seenUids[piece.uid] or piece.uid >= layout.nextUid then
+			return false
+		end
+		seenUids[piece.uid] = true
+	end
+	local garage = candidate.garage
+	if not t.table(garage) or not t.table(garage.ownedVehicles) then
+		return false
+	end
+	for vehKey, vehRecord in garage.ownedVehicles do
+		if type(vehKey) ~= "string" then
+			return false
+		end
+		local okVeh = validateOwnedVehicle(vehKey, vehRecord)
+		if not okVeh then
+			return false
+		end
+	end
+	local prefs = candidate.plotPreferences
+	if
+		not t.table(prefs)
+		or not accessModeValidator(prefs.defaultAccessMode)
+		or not plotIndexValidator(prefs.preferredPlotIndex)
+	then
+		return false
+	end
+	local settings = candidate.settings
+	if
+		not t.table(settings)
+		or type(settings.musicMuted) ~= "boolean"
+		or type(settings.sfxMuted) ~= "boolean"
+		or type(settings.reducedMotion) ~= "boolean"
+		or (settings.mobileSteeringMode ~= "Tap" and settings.mobileSteeringMode ~= "Tilt")
+	then
+		return false
+	end
+	return true
+end
+
 function ProfileSchema.toClientSnapshot(data: PlayerProfileData): ClientProfileSnapshot
 	return {
 		schemaVersion = data.schemaVersion,
