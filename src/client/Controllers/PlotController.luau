@@ -73,11 +73,13 @@ local function applyDirectoryPayload(payload: any)
 	end
 	local assigned = assignedPlotIdSource()
 	local rawArrivalState: any = payload.arrivalState
+	local nextArrivalState: PlotTypes.PlotArrivalState = "LOADING"
 	if PlotTypes.isValidArrivalState(rawArrivalState) then
-		arrivalStateSource(rawArrivalState :: PlotTypes.PlotArrivalState)
-	else
-		arrivalStateSource(if assigned ~= nil then "ASSIGNED" else "LOADING")
+		nextArrivalState = rawArrivalState :: PlotTypes.PlotArrivalState
+	elseif assigned ~= nil then
+		nextArrivalState = "ASSIGNED"
 	end
+	arrivalStateSource(nextArrivalState)
 	if
 		type(payload.waitingPosition) == "number"
 		and payload.waitingPosition >= 1
