@@ -72,8 +72,9 @@ local function applyDirectoryPayload(payload: any)
 		assignedPlotIdSource(payload.assignedPlotId)
 	end
 	local assigned = assignedPlotIdSource()
-	if PlotTypes.isValidArrivalState(payload.arrivalState) then
-		arrivalStateSource(payload.arrivalState)
+	local rawArrivalState: any = payload.arrivalState
+	if PlotTypes.isValidArrivalState(rawArrivalState) then
+		arrivalStateSource(rawArrivalState :: PlotTypes.PlotArrivalState)
 	else
 		arrivalStateSource(if assigned ~= nil then "ASSIGNED" else "LOADING")
 	end
