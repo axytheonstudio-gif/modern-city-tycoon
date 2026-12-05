@@ -365,9 +365,11 @@ return function(dm, describe, expect)
 			"renders a non-blocking waiting state in PlotHud with >=48px controls and no overlap",
 			function()
 				local Vide = Theme.Vide
-				local arrivalSrc = Vide.source("WAITING_FOR_PLOT")
-				local posSrc = Vide.source(2)
-				local countSrc = Vide.source(3)
+				local arrivalSrc = Vide.source({
+					state = "WAITING_FOR_PLOT",
+					position = 2,
+					count = 3,
+				})
 				local assignedSrc = Vide.source(nil)
 				local plotsSrc = Vide.source({})
 				local selectedMode = nil
@@ -376,9 +378,7 @@ return function(dm, describe, expect)
 
 				local unmount = PlotHud.mount(guiParent, {
 					assignedPlotId = assignedSrc,
-					arrivalState = arrivalSrc,
-					waitingPosition = posSrc,
-					waitingCount = countSrc,
+					arrival = arrivalSrc,
 					plots = plotsSrc,
 					directoryOpen = Vide.source(false),
 					notification = Vide.source({ category = "info", message = "", visible = false }),
@@ -414,7 +414,7 @@ return function(dm, describe, expect)
 				end
 
 				-- Recover to ASSIGNED: permission controls return cleanly.
-				arrivalSrc("ASSIGNED")
+				arrivalSrc({ state = "ASSIGNED", position = nil, count = 0 })
 				assignedSrc("plot_3")
 				plotsSrc({
 					{

@@ -25,11 +25,15 @@ export type NotificationState = {
 	visible: boolean,
 }
 
+export type ArrivalViewState = {
+	state: PlotTypes.PlotArrivalState,
+	position: number?,
+	count: number,
+}
+
 export type HudModel = {
 	assignedPlotId: () -> string?,
-	arrivalState: (() -> PlotTypes.PlotArrivalState)?,
-	waitingPosition: (() -> number?)?,
-	waitingCount: (() -> number)?,
+	arrival: (() -> ArrivalViewState)?,
 	plots: () -> { PlotTypes.PlotStateRecord },
 	directoryOpen: () -> boolean,
 	notification: () -> NotificationState,
@@ -79,16 +83,14 @@ end
 local PlotHud = {}
 
 function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
-	local readArrivalState: () -> PlotTypes.PlotArrivalState = model.arrivalState
-		or function()
-			return if model.assignedPlotId() ~= nil then "ASSIGNED" else "LOADING"
+	local readArrival: () -> ArrivalViewState = model.arrival
+		or function(): ArrivalViewState
+			return {
+				state = if model.assignedPlotId() ~= nil then "ASSIGNED" else "LOADING",
+				position = nil,
+				count = 0,
+			}
 		end
-	local readWaitingPosition: () -> number? = model.waitingPosition or function()
-		return nil
-	end
-	local readWaitingCount: () -> number = model.waitingCount or function()
-		return 0
-	end
 	return Vide.mount(function()
 		local screenGui = el("ScreenGui", {
 			Name = "MCT_PlotHud",
@@ -190,7 +192,7 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 			Text = function()
 				local myRec = findPlotRecord(model.plots(), model.assignedPlotId())
 				if myRec == nil then
-					if readArrivalState() == "WAITING_FOR_PLOT" then
+					if readArrival().state == "WAITING_FOR_PLOT" then
 						return "City Plot Queue"
 					end
 					return "No Plot Assigned"
@@ -209,7 +211,7 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 			BackgroundColor3 = function()
 				local myRec = findPlotRecord(model.plots(), model.assignedPlotId())
 				if myRec == nil then
-					if readArrivalState() == "WAITING_FOR_PLOT" then
+					if readArrival().state == "WAITING_FOR_PLOT" then
 						return Theme.Palette.AccentGold
 					end
 					return COLOR_MUTED_BTN
@@ -233,7 +235,7 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 			Text = function()
 				local myRec = findPlotRecord(model.plots(), model.assignedPlotId())
 				if myRec == nil then
-					local state = readArrivalState()
+					local state = readArrival().state
 					if state == "WAITING_FOR_PLOT" then
 						return "WAITING"
 					elseif state == "PROFILE_UNAVAILABLE" then
@@ -259,9 +261,9 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 			Text = function()
 				local myRec = findPlotRecord(model.plots(), model.assignedPlotId())
 				if myRec == nil or myRec.ownerName == nil then
-					if readArrivalState() == "WAITING_FOR_PLOT" then
-						local pos = readWaitingPosition()
-						local total = readWaitingCount()
+					if readArrival().state == "WAITING_FOR_PLOT" then
+						local pos = readArrival().position
+						local total = readArrival().count
 						if pos ~= nil and total > 0 then
 							return string.format("Queue position #%d of %d", pos, total)
 						end
@@ -306,7 +308,7 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 			Text = "All city plots are full. Your saved city will auto-assign when a plot opens. Visit public plots or the Hub in the meantime.",
 			Visible = function()
 				return findPlotRecord(model.plots(), model.assignedPlotId()) == nil
-					and readArrivalState() == "WAITING_FOR_PLOT"
+					and readArrival().state == "WAITING_FOR_PLOT"
 			end,
 			Parent = statusCard,
 		})

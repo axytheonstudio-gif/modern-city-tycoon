@@ -29,10 +29,11 @@ local PlotController = {
 local controllerTrove = Trove.new()
 local plotsSource = Vide.source({} :: { PlotTypes.PlotStateRecord })
 local assignedPlotIdSource = Vide.source(nil :: string?)
-local initialArrivalState: PlotTypes.PlotArrivalState = "LOADING"
-local arrivalStateSource = Vide.source(initialArrivalState)
-local waitingPositionSource = Vide.source(nil :: number?)
-local waitingCountSource = Vide.source(0)
+local arrivalSource = Vide.source({
+	state = "LOADING",
+	position = nil,
+	count = 0,
+} :: PlotHud.ArrivalViewState)
 local directoryOpenSource = Vide.source(false)
 local notificationSource = Vide.source({
 	category = "info",
@@ -79,29 +80,30 @@ local function applyDirectoryPayload(payload: any)
 	elseif assigned ~= nil then
 		nextArrivalState = "ASSIGNED"
 	end
-	arrivalStateSource(nextArrivalState)
+	local rawPosition: any = payload.waitingPosition
+	local nextPosition: number? = nil
 	if
-		type(payload.waitingPosition) == "number"
-		and payload.waitingPosition >= 1
-		and payload.waitingPosition == math.floor(payload.waitingPosition)
+		type(rawPosition) == "number"
+		and rawPosition >= 1
+		and rawPosition == math.floor(rawPosition)
 	then
-		waitingPositionSource(payload.waitingPosition)
-	else
-		waitingPositionSource(nil)
+		nextPosition = rawPosition
 	end
-	if
-		type(payload.waitingCount) == "number"
-		and payload.waitingCount >= 0
-		and payload.waitingCount == math.floor(payload.waitingCount)
-	then
-		waitingCountSource(payload.waitingCount)
-	else
-		waitingCountSource(0)
+	local rawCount: any = payload.waitingCount
+	local nextCount = 0
+	if type(rawCount) == "number" and rawCount >= 0 and rawCount == math.floor(rawCount) then
+		nextCount = rawCount
 	end
+	-- Single atomic table update avoids tearing between state, position and count.
+	arrivalSource({
+		state = nextArrivalState,
+		position = nextPosition,
+		count = nextCount,
+	})
 end
 
 local function handleSelectAccessMode(mode: PlotTypes.PlotAccessMode)
-	if assignedPlotIdSource() == nil then
+	if assignedPlotIdSource() == nil or arrivalSource().state ~= "ASSIGNED" then
 		pushNotification("info", "You do not have an assigned plot yet.")
 		return
 	end
@@ -163,14 +165,8 @@ function PlotController:Start()
 		if playerGui ~= nil then
 			local unmount = PlotHud.mount(playerGui, {
 				assignedPlotId = assignedPlotIdSource,
-				arrivalState = function(): PlotTypes.PlotArrivalState
-					return arrivalStateSource()
-				end,
-				waitingPosition = function(): number?
-					return waitingPositionSource()
-				end,
-				waitingCount = function(): number
-					return waitingCountSource()
+				arrival = function(): PlotHud.ArrivalViewState
+					return arrivalSource()
 				end,
 				plots = plotsSource,
 				directoryOpen = directoryOpenSource,
