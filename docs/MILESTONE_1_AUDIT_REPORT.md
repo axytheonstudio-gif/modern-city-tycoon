@@ -65,7 +65,7 @@ All fixes below were written **fail-first** (specs failed on unmodified merged c
 - **Known residual risks requiring Studio / live validation:**
   1. `DataStoreState == "NoAccess"` Studio fallback uses `ProfileStore.Mock` (intended for offline Studio); live DataStore throttling/outage behavior under 8+ concurrent joins has **not** been tested on Roblox servers.
   2. `MAX_PLOTS = 8` is hardcoded in world config and `PlotTypes`; Milestone 7 capacity expansion requires owner direction (D7).
-  3. `luau-lsp` / Rojo / Selene cannot be downloaded in the restricted sandbox (GitHub release asset hosts unreachable); they are verified by GitHub Actions on push to `arena/**`.
+  3. `luau-lsp` / Rojo / Selene / genuine Lune binaries cannot be downloaded in the restricted sandbox (GitHub release asset hosts unreachable); they were executed by GitHub Actions on push to `arena/**` — all green on run [`47531126102`](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/47531126102).
 
 ---
 
@@ -78,7 +78,7 @@ All fixes below were written **fail-first** (specs failed on unmodified merged c
 | Strict header / A-Chassis isolation / licenses / Rojo JSON rules | `python3 tools/verify_foundation.py` | **PASS** (35 authored `--!strict` modules) |
 | Bytecode compilation | Official Luau `0.659` `luau-compile` on all authored `src/` modules | **PASS** |
 | Formatting | Official StyLua `2.6.0` (`--check` across CI path list) | **PASS** |
-| Selene lint, Rojo `.rbxlx` builds + `verify_rbxlx.py`, genuine Lune `0.11.1`, `luau-lsp 1.70.1` | GitHub Actions CI on `arena/fb80efd7-modern-city-tycoon` | See CI run recorded in PR/commit status |
+| Selene lint, Rojo `7.7.1` `.rbxlx` builds (Main + A-Chassis sandbox) + `verify_rbxlx.py`, genuine Lune `0.11.1` (112/112), `luau-lsp 1.70.1` with Rojo sourcemap | GitHub Actions CI run [`47531126102`](https://github.com/axytheonstudio-gif/modern-city-tycoon/actions/runs/47531126102) on `arena/fb80efd7-modern-city-tycoon` (`a368f17`) | **PASS — all 12 steps success, 0 type errors, 0 lint warnings** |
 | Roblox Studio playtest, real PC/Mobile/Tablet UI & touch, multi-client live server, live DataStore | Roblox Studio / physical devices / production DataStore | **NOT PERFORMED** — explicitly required before production readiness sign-off |
 
 ---
