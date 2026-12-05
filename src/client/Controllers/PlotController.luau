@@ -160,9 +160,15 @@ function PlotController:Start()
 		if playerGui ~= nil then
 			local unmount = PlotHud.mount(playerGui, {
 				assignedPlotId = assignedPlotIdSource,
-				arrivalState = arrivalStateSource,
-				waitingPosition = waitingPositionSource,
-				waitingCount = waitingCountSource,
+				arrivalState = function(): PlotTypes.PlotArrivalState
+					return arrivalStateSource()
+				end,
+				waitingPosition = function(): number?
+					return waitingPositionSource()
+				end,
+				waitingCount = function(): number
+					return waitingCountSource()
+				end,
 				plots = plotsSource,
 				directoryOpen = directoryOpenSource,
 				notification = notificationSource,
