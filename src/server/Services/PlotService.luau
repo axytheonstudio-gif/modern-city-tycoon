@@ -933,7 +933,10 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		-- (and any resulting plot quarantine) run while ownership still verifies.
 		local beforeRelease = manager.beforePlotRelease
 		if beforeRelease ~= nil then
-			local okHook, hookErr = pcall(beforeRelease, userId)
+			local okHook, hookErr = pcall(function(): any
+				beforeRelease(userId)
+				return nil
+			end)
 			if not okHook then
 				warn(
 					string.format(
