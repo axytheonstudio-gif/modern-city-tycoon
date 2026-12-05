@@ -28,6 +28,10 @@ export type Options = {
 	-- transaction interface exists; do not silently treat an unset price as zero.
 	economyEnabled: boolean,
 	clock: (() -> number)?, -- Monotonic clock, injectable for deterministic tests.
+	-- Optional server-lifetime diagnostics (TelemetryService.increment compatible).
+	onDiagnostic: ((event: string) -> ())?,
+	-- Notified once per plot when cleanup failure quarantines it for this server.
+	onPlotQuarantined: ((plotId: string) -> ())?,
 }
 
 type Session = {
@@ -72,6 +76,20 @@ function BuildingTransactions.create(options: Options): any
 	-- If destruction ever fails, block reuse of that plot for the rest of this
 	-- server lifetime rather than risk duplicating a still-attached model.
 	local quarantinedPlots: { [string]: boolean } = {}
+	local onDiagnostic = options.onDiagnostic
+	local onPlotQuarantined = options.onPlotQuarantined
+	local function markQuarantined(plotId: string)
+		if quarantinedPlots[plotId] then
+			return
+		end
+		quarantinedPlots[plotId] = true
+		if onDiagnostic ~= nil then
+			onDiagnostic("buildingQuarantines")
+		end
+		if onPlotQuarantined ~= nil then
+			onPlotQuarantined(plotId)
+		end
+	end
 	local busy: { [Player]: boolean } = {}
 	local failures: { [Player]: { attempts: number, nextRetry: number, permanent: string? } } = {}
 	local epochs: { [Player]: number } = setmetatable({}, { __mode = "k" }) :: any
@@ -236,7 +254,7 @@ function BuildingTransactions.create(options: Options): any
 		if session ~= nil then
 			for _, model in session.models do
 				if not destroyModel(model) then
-					quarantinedPlots[session.plotId] = true
+					markQuarantined(session.plotId)
 				end
 			end
 		end
@@ -346,7 +364,7 @@ function BuildingTransactions.create(options: Options): any
 			end
 			local err = if cleaned then "restore_failed" else "restore_cleanup_failed"
 			if not cleaned and restorePlotId ~= nil then
-				quarantinedPlots[restorePlotId] = true
+				markQuarantined(restorePlotId)
 			end
 			if (epochs[player] or 0) == epoch then
 				local previous = failures[player]
@@ -360,6 +378,15 @@ function BuildingTransactions.create(options: Options): any
 			result = { ok = false, err = err }
 		end
 		busy[player] = nil
+		if
+			restorePlotId ~= nil
+			and type(result) == "table"
+			and result.ok == false
+			and result.err ~= "restore_retry_later"
+			and onDiagnostic ~= nil
+		then
+			onDiagnostic("buildingRestoreFailures")
+		end
 		return result
 	end
 
@@ -460,7 +487,7 @@ function BuildingTransactions.create(options: Options): any
 		if not callOk or type(result) ~= "table" or result.ok ~= true then
 			local cleaned = destroyModel(model)
 			if not cleaned then
-				quarantinedPlots[session.plotId] = true
+				markQuarantined(session.plotId)
 			end
 			busy[player] = nil
 			return {
@@ -482,7 +509,7 @@ function BuildingTransactions.create(options: Options): any
 		busy[player] = nil
 		-- The new action killed any redo branch; release what it was holding.
 		if not releaseDiscardedModels(session, evicted.discarded) then
-			quarantinedPlots[session.plotId] = true
+			markQuarantined(session.plotId)
 			return { ok = false, err = "restore_cleanup_failed" }
 		end
 		return { ok = true, value = record, history = BuildHistory.describe(session.history) }
@@ -550,7 +577,7 @@ function BuildingTransactions.create(options: Options): any
 			busy[player] = nil
 			if reversible and not attachModel(model) then
 				-- The profile kept the record but the model cannot be shown again.
-				quarantinedPlots[session.plotId] = true
+				markQuarantined(session.plotId)
 				return { ok = false, err = "restore_cleanup_failed" }
 			end
 			return { ok = false, err = domainErr or "mutation_failed" }
@@ -562,7 +589,7 @@ function BuildingTransactions.create(options: Options): any
 			session.models[uid] = nil
 			local cleaned = destroyModel(model)
 			if not cleaned then
-				quarantinedPlots[session.plotId] = true
+				markQuarantined(session.plotId)
 			end
 			busy[player] = nil
 			if not cleaned then
@@ -583,7 +610,7 @@ function BuildingTransactions.create(options: Options): any
 				r = removed.r,
 			})
 			if not releaseDiscardedModels(session, evicted.discarded) then
-				quarantinedPlots[session.plotId] = true
+				markQuarantined(session.plotId)
 				return { ok = false, err = "restore_cleanup_failed" }
 			end
 		end
@@ -698,7 +725,7 @@ function BuildingTransactions.create(options: Options): any
 				if not moveOk then
 					-- Profile committed but the world could not follow: quarantine rather
 					-- than keep rendering a building in the wrong place.
-					quarantinedPlots[session.plotId] = true
+					markQuarantined(session.plotId)
 					return { ok = false, err = "restore_cleanup_failed" }
 				end
 			end
@@ -716,7 +743,7 @@ function BuildingTransactions.create(options: Options): any
 			r = record.r,
 		})
 		if not releaseDiscardedModels(session, evicted.discarded) then
-			quarantinedPlots[session.plotId] = true
+			markQuarantined(session.plotId)
 			return { ok = false, err = "restore_cleanup_failed" }
 		end
 		return { ok = true, value = record, history = BuildHistory.describe(session.history) }
@@ -940,7 +967,7 @@ function BuildingTransactions.create(options: Options): any
 
 		if not callOk or type(result) ~= "table" or result.ok ~= true then
 			if not rollback() and session.plotId ~= nil then
-				quarantinedPlots[session.plotId] = true
+				markQuarantined(session.plotId)
 				return false, "restore_cleanup_failed"
 			end
 			return false, domainErr or "mutation_failed"
@@ -952,7 +979,7 @@ function BuildingTransactions.create(options: Options): any
 				local model = session.models[operation.uid]
 				session.models[operation.uid] = nil
 				if model ~= nil and not destroyModel(model) then
-					quarantinedPlots[session.plotId] = true
+					markQuarantined(session.plotId)
 					return false, "restore_cleanup_failed"
 				end
 			end
@@ -978,7 +1005,7 @@ function BuildingTransactions.create(options: Options): any
 					if not moveOk then
 						-- The profile already changed; the plot is quarantined rather than
 						-- left rendering a building in the wrong place.
-						quarantinedPlots[session.plotId] = true
+						markQuarantined(session.plotId)
 						return false, "restore_cleanup_failed"
 					end
 				end
@@ -1009,7 +1036,7 @@ function BuildingTransactions.create(options: Options): any
 		end
 		local commit = BuildHistory.commitUndo(session.history)
 		if not releaseDiscardedModels(session, commit.discarded) then
-			quarantinedPlots[session.plotId] = true
+			markQuarantined(session.plotId)
 			return { ok = false, err = "restore_cleanup_failed" }
 		end
 		return {
@@ -1040,7 +1067,7 @@ function BuildingTransactions.create(options: Options): any
 		end
 		local commit = BuildHistory.commitRedo(session.history)
 		if not releaseDiscardedModels(session, commit.discarded) then
-			quarantinedPlots[session.plotId] = true
+			markQuarantined(session.plotId)
 			return { ok = false, err = "restore_cleanup_failed" }
 		end
 		return {
@@ -1048,6 +1075,10 @@ function BuildingTransactions.create(options: Options): any
 			value = { kind = operation.kind, uid = operation.uid },
 			history = BuildHistory.describe(session.history),
 		}
+	end
+
+	function coordinator.isPlotQuarantined(_self: any, plotId: string): boolean
+		return quarantinedPlots[plotId] == true
 	end
 
 	return coordinator

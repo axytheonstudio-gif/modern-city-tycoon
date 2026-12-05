@@ -1,10 +1,12 @@
 --!strict
 -- Server lifecycle adapter for building transactions. Registered after PlotService
 -- so a loaded profile and assigned plot are available during restoration.
+local Players = game:GetService("Players")
 local BuildingRenderer = require(script.Parent.Parent.World.BuildingRenderer)
 local BuildingTransactions = require(script.Parent.BuildingTransactions)
 local DataService = require(script.Parent.DataService)
 local PlotService = require(script.Parent.PlotService)
+local TelemetryService = require(script.Parent.TelemetryService)
 
 local BuildingService = {
 	Name = "BuildingService",
@@ -12,6 +14,19 @@ local BuildingService = {
 }
 
 local liveManager: any = nil
+
+local function restorePlayer(player: Player)
+	local result = liveManager:start(player)
+	if not result.ok and result.err ~= "no_owned_plot" then
+		warn(
+			string.format(
+				"[BuildingService] Could not restore UserId %d: %s",
+				player.UserId,
+				tostring(result.err)
+			)
+		)
+	end
+end
 
 function BuildingService:Init()
 	assert(liveManager == nil, "[BuildingService] Already initialized")
@@ -25,8 +40,33 @@ function BuildingService:Init()
 		-- This prototype explicitly disables costs. No priced blueprint is accepted;
 		-- enabling an economy requires an approved transaction implementation.
 		economyEnabled = false,
+		onDiagnostic = TelemetryService.increment,
+		onPlotQuarantined = PlotService.quarantinePlot,
 	})
 	liveManager = manager
+
+	-- Quarantined plots must never be handed to arriving or queued players, and
+	-- outgoing models must be cleaned while plot ownership still verifies.
+	plots.canAssignPlot = function(plotId: string): boolean
+		return not manager:isPlotQuarantined(plotId)
+	end
+	plots.beforePlotRelease = function(userId: number)
+		for _, plr in Players:GetPlayers() do
+			if plr.UserId == userId then
+				manager:stop(plr)
+				return
+			end
+		end
+	end
+
+	-- Players who queued at arrival receive their plot after OnPlayerAdded already
+	-- ran; restore their saved city on handoff instead of leaving an empty plot.
+	plots.PlotAssigned:Connect(function(player: Player, _plotId: string, deferred: boolean)
+		if deferred and player.Parent == Players and DataService.isLoaded(player) then
+			restorePlayer(player)
+		end
+	end)
+
 	DataService.ProfileReleasing:Connect(function(player: Player)
 		manager:stop(player)
 	end)
@@ -37,16 +77,7 @@ function BuildingService:Start()
 end
 
 function BuildingService:OnPlayerAdded(player: Player)
-	local result = liveManager:start(player)
-	if not result.ok and result.err ~= "no_owned_plot" then
-		warn(
-			string.format(
-				"[BuildingService] Could not restore UserId %d: %s",
-				player.UserId,
-				tostring(result.err)
-			)
-		)
-	end
+	restorePlayer(player)
 end
 
 function BuildingService:OnPlayerRemoving(player: Player)

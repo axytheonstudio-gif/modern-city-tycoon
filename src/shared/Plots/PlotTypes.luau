@@ -6,6 +6,8 @@
 
 export type PlotAccessMode = "PUBLIC" | "FRIENDS_ONLY" | "PRIVATE"
 
+export type PlotArrivalState = "LOADING" | "ASSIGNED" | "WAITING_FOR_PLOT" | "PROFILE_UNAVAILABLE"
+
 export type PlotBounds = {
 	minX: number,
 	maxX: number,
@@ -54,6 +56,10 @@ export type PlotStateRecord = {
 export type PlotDirectoryPayload = {
 	plots: { PlotStateRecord },
 	assignedPlotId: string?,
+	-- Additive optional fields (Phase 3A degraded arrival): older clients ignore them.
+	arrivalState: PlotArrivalState?,
+	waitingPosition: number?,
+	waitingCount: number?,
 }
 
 local PlotTypes = {
@@ -71,6 +77,13 @@ local PlotTypes = {
 
 function PlotTypes.isValidAccessMode(value: any): boolean
 	return value == "PUBLIC" or value == "FRIENDS_ONLY" or value == "PRIVATE"
+end
+
+function PlotTypes.isValidArrivalState(value: any): boolean
+	return value == "LOADING"
+		or value == "ASSIGNED"
+		or value == "WAITING_FOR_PLOT"
+		or value == "PROFILE_UNAVAILABLE"
 end
 
 return table.freeze(PlotTypes)

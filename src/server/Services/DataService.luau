@@ -23,6 +23,7 @@ local TableUtil = require(Packages.TableUtil)
 local Types = require(Shared.Core.Types)
 
 local ProfileStore = require(script.Parent.Parent.Vendor.ProfileStore)
+local TelemetryService = require(script.Parent.TelemetryService)
 
 local STORE_NAME = "MCT_PlayerProfiles_v1"
 
@@ -35,6 +36,7 @@ local DataService = {
 	Name = "DataService",
 	Priority = 100, -- Boots before gameplay services that depend on persisted state
 	ProfileLoaded = Signal.new(),
+	ProfileUpdated = Signal.new(),
 	ProfileReleasing = Signal.new(),
 }
 
@@ -164,19 +166,40 @@ function DataService.mutate(
 		return nil
 	end)
 	if not okCall then
-		return { ok = false, err = string.format("mutation_error:%s", tostring(callErr)) }
+		TelemetryService.increment("profileMutationFailures")
+		-- Full diagnostic detail stays in server logs; callers receive only stable
+		-- domain codes so server script paths never reach RPC replies or toasts.
+		warn(
+			string.format(
+				"[DataService] Mutation raised for UserId %d: %s",
+				player.UserId,
+				tostring(callErr)
+			)
+		)
+		return { ok = false, err = "mutation_failed" }
 	end
 
 	local valid, validErr = ProfileSchema.validate(draft)
 	if not valid then
-		return { ok = false, err = string.format("schema_violation:%s", tostring(validErr)) }
+		TelemetryService.increment("profileSchemaRejections")
+		warn(
+			string.format(
+				"[DataService] Mutation rejected by schema for UserId %d: %s",
+				player.UserId,
+				tostring(validErr)
+			)
+		)
+		return { ok = false, err = "schema_violation" }
 	end
 
 	session.data = draft
 	session.rawProfile.Data = draft
+	local snapshot = ProfileSchema.toClientSnapshot(draft)
+	-- Fire a separate deep copy so subscribers cannot mutate the returned result.
+	DataService.ProfileUpdated:Fire(player, ProfileSchema.toClientSnapshot(draft))
 	return {
 		ok = true,
-		value = ProfileSchema.toClientSnapshot(draft),
+		value = snapshot,
 	}
 end
 

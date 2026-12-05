@@ -29,6 +29,9 @@ local PlotController = {
 local controllerTrove = Trove.new()
 local plotsSource = Vide.source({} :: { PlotTypes.PlotStateRecord })
 local assignedPlotIdSource = Vide.source(nil :: string?)
+local arrivalStateSource = Vide.source("LOADING" :: PlotTypes.PlotArrivalState)
+local waitingPositionSource = Vide.source(nil :: number?)
+local waitingCountSource = Vide.source(0)
 local directoryOpenSource = Vide.source(false)
 local notificationSource = Vide.source({
 	category = "info",
@@ -67,9 +70,37 @@ local function applyDirectoryPayload(payload: any)
 	if payload.assignedPlotId == nil or type(payload.assignedPlotId) == "string" then
 		assignedPlotIdSource(payload.assignedPlotId)
 	end
+	local assigned = assignedPlotIdSource()
+	if PlotTypes.isValidArrivalState(payload.arrivalState) then
+		arrivalStateSource(payload.arrivalState)
+	else
+		arrivalStateSource(if assigned ~= nil then "ASSIGNED" else "LOADING")
+	end
+	if
+		type(payload.waitingPosition) == "number"
+		and payload.waitingPosition >= 1
+		and payload.waitingPosition == math.floor(payload.waitingPosition)
+	then
+		waitingPositionSource(payload.waitingPosition)
+	else
+		waitingPositionSource(nil)
+	end
+	if
+		type(payload.waitingCount) == "number"
+		and payload.waitingCount >= 0
+		and payload.waitingCount == math.floor(payload.waitingCount)
+	then
+		waitingCountSource(payload.waitingCount)
+	else
+		waitingCountSource(0)
+	end
 end
 
 local function handleSelectAccessMode(mode: PlotTypes.PlotAccessMode)
+	if assignedPlotIdSource() == nil then
+		pushNotification("info", "You do not have an assigned plot yet.")
+		return
+	end
 	task.spawn(function()
 		local rpcRes = ClientNet.invokeServer("SetPlotAccessMode", mode)
 		if not rpcRes.ok then
@@ -128,6 +159,9 @@ function PlotController:Start()
 		if playerGui ~= nil then
 			local unmount = PlotHud.mount(playerGui, {
 				assignedPlotId = assignedPlotIdSource,
+				arrivalState = arrivalStateSource,
+				waitingPosition = waitingPositionSource,
+				waitingCount = waitingCountSource,
 				plots = plotsSource,
 				directoryOpen = directoryOpenSource,
 				notification = notificationSource,
