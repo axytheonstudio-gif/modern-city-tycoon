@@ -159,7 +159,10 @@ function DataService.mutate(
 	end
 
 	local draft = TableUtil.Copy(session.data, true)
-	local okCall, callErr = pcall(mutator, draft)
+	local okCall, callErr = pcall(function(): any
+		mutator(draft)
+		return nil
+	end)
 	if not okCall then
 		return { ok = false, err = string.format("mutation_error:%s", tostring(callErr)) }
 	end
