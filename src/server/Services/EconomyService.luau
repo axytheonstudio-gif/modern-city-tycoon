@@ -198,7 +198,7 @@ function EconomyService.applyDelta(
 	reason: string,
 	maxCash: number?
 ): (boolean, string?)
-	if cashDelta == nil or cashDelta == 0 then
+	if cashDelta == nil then
 		return true, nil
 	end
 	if not EconomyRules.isValidCashDelta(cashDelta) then

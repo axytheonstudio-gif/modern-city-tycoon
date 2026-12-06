@@ -248,6 +248,26 @@ end
 function ProfileSchema.reconcile(candidate: { [string]: any }): PlayerProfileData
 	local cloned = TableUtil.Copy(candidate, true)
 	deepReconcileTable(cloned, DEFAULT_TEMPLATE :: any)
+	-- Phase 3B tightened `economy.fractionalCarry` (0..11) and added `xpDollarCarry`
+	-- (0..9) without a schema-version bump. Legacy v2 records persisted under looser
+	-- rules are self-healed on reconcile so stricter validation never wipes a profile.
+	local economy = cloned.economy
+	if type(economy) == "table" then
+		if not fractionalCarryValidator(economy.fractionalCarry) then
+			if signedSafeInt(economy.fractionalCarry) then
+				economy.fractionalCarry = economy.fractionalCarry % 12
+			else
+				economy.fractionalCarry = 0
+			end
+		end
+		if not xpDollarCarryValidator(economy.xpDollarCarry) then
+			if signedSafeInt(economy.xpDollarCarry) then
+				economy.xpDollarCarry = economy.xpDollarCarry % 10
+			else
+				economy.xpDollarCarry = 0
+			end
+		end
+	end
 	return (cloned :: any) :: PlayerProfileData
 end
 

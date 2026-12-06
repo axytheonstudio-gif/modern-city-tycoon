@@ -51,8 +51,10 @@ type PlayerAccrual = {
 
 local IncomeScheduler = {
 	Name = "IncomeScheduler",
-	-- After DataService (100), PlotService (80), BuildingService (70); on removal it
-	-- stops tracking before BuildingService/PlotService/DataService tear down.
+	-- ServiceRegistry orders Init/Start/OnPlayerAdded from HIGHEST priority to lowest
+	-- (DataService 100 -> PlotService 80 -> BuildingService 70 -> IncomeScheduler 60)
+	-- and OnPlayerRemoving in the reverse direction (60 -> 70 -> 80 -> 100), so the
+	-- scheduler stops accrual before BuildingService/PlotService/DataService tear down.
 	Priority = 60,
 }
 

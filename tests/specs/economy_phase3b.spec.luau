@@ -1017,4 +1017,104 @@ return function(dm, describe, expect)
 			)
 		end
 	)
+	describe(
+		"Friday review #1 follow-up: applyDelta, legacy carries & scheduler priority",
+		function(it)
+			it(
+				"applyDelta enforces maxCash on zero deltas and on negative deltas from over-cap balances",
+				function()
+					local draft = ProfileSchema.createDefault()
+					draft.wallet.cash = 1200
+					local before = deepCopy(draft)
+
+					local zeroBadCap, zeroBadCapErr =
+						EconomyService.applyDelta(draft, 0, "undo:test", 0)
+					expect.falsy(zeroBadCap, "zero delta must still reject an invalid cap")
+					expect.equal(zeroBadCapErr, "invalid_limit")
+
+					local zeroOver, zeroOverErr =
+						EconomyService.applyDelta(draft, 0, "undo:test", 1000)
+					expect.falsy(zeroOver, "zero delta must not rubber-stamp an over-cap balance")
+					expect.equal(zeroOverErr, "cash_limit_exceeded")
+
+					local negSmall, negSmallErr =
+						EconomyService.applyDelta(draft, -100, "redo:place", 1000)
+					expect.falsy(negSmall, "1200 - 100 = 1100 still exceeds maxCash=1000")
+					expect.equal(negSmallErr, "cash_limit_exceeded")
+					expect.truthy(deepEqual(draft, before))
+
+					local negOk, negErr = EconomyService.applyDelta(draft, -250, "redo:place", 1000)
+					expect.truthy(negOk, tostring(negErr))
+					expect.equal(draft.wallet.cash, 950)
+					expect.equal(draft.wallet.lifetimeCashEarned, 0)
+					expect.equal(draft.progression.xpTotal, 0)
+				end
+			)
+
+			it(
+				"migrates legacy v2 profiles by backfilling xpDollarCarry and clamping out-of-range carries",
+				function()
+					local legacy = ProfileSchema.createDefault()
+					legacy.schemaVersion = 2
+					legacy.wallet.cash = 750
+					legacy.economy = { fractionalCarry = 25 } -- no xpDollarCarry (Phase 3A era)
+					local migrated = ProfileMigrations.migrateAndValidate(legacy)
+					expect.truthy(migrated.ok, tostring(migrated.err))
+					expect.equal(migrated.value.economy.fractionalCarry, 1)
+					expect.equal(migrated.value.economy.xpDollarCarry, 0)
+					expect.equal(migrated.value.wallet.cash, 750)
+
+					local legacy2 = ProfileSchema.createDefault()
+					legacy2.schemaVersion = 2
+					legacy2.economy = { fractionalCarry = -5, xpDollarCarry = 13 }
+					local migrated2 = ProfileMigrations.migrateAndValidate(legacy2)
+					expect.truthy(migrated2.ok, tostring(migrated2.err))
+					expect.equal(migrated2.value.economy.fractionalCarry, 7)
+					expect.equal(migrated2.value.economy.xpDollarCarry, 3)
+
+					-- Direct reconcile (DataStore load path) must also self-heal so validate passes.
+					local healed = ProfileSchema.reconcile(legacy2)
+					local valid, vErr = ProfileSchema.validate(healed)
+					expect.truthy(valid, tostring(vErr))
+					expect.equal(healed.economy.fractionalCarry, 7)
+					expect.equal(healed.economy.xpDollarCarry, 3)
+				end
+			)
+
+			it(
+				"stops IncomeScheduler before BuildingService, PlotService & DataService on player removal",
+				function()
+					local IncomeScheduler = dm.requireModule(Server.Services.IncomeScheduler)
+					local BuildingService = dm.requireModule(Server.Services.BuildingService)
+					local ServiceRegistry = dm.requireModule(Server.Core.ServiceRegistry)
+					-- Higher Priority boots earlier; OnPlayerRemoving runs lowest-first.
+					expect.truthy(IncomeScheduler.Priority < BuildingService.Priority)
+					expect.truthy(BuildingService.Priority < PlotService.Priority)
+					expect.truthy(PlotService.Priority < DataService.Priority)
+
+					local registry = ServiceRegistry.create()
+					local order = {}
+					local function probe(name, priority)
+						registry:register({
+							Name = name,
+							Priority = priority,
+							OnPlayerRemoving = function()
+								table.insert(order, name)
+							end,
+						})
+					end
+					probe("DataService", DataService.Priority)
+					probe("PlotService", PlotService.Priority)
+					probe("BuildingService", BuildingService.Priority)
+					probe("IncomeScheduler", IncomeScheduler.Priority)
+					registry:boot()
+					registry:dispatchPlayerRemoving({ Name = "Tester" })
+					expect.equal(
+						table.concat(order, ","),
+						"IncomeScheduler,BuildingService,PlotService,DataService"
+					)
+				end
+			)
+		end
+	)
 end
