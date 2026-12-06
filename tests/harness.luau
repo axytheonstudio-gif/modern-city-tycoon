@@ -161,13 +161,37 @@ cframeMeta.__mul = function(lhs: any, rhs: any)
 		local wx = lhs.X + r.X * rhs.X + u.X * rhs.Y + bk.X * rhs.Z
 		local wy = lhs.Y + r.Y * rhs.X + u.Y * rhs.Y + bk.Y * rhs.Z
 		local wz = lhs.Z + r.Z * rhs.X + u.Z * rhs.Y + bk.Z * rhs.Z
-		return makeCFrameWithBasis(makeVector3(wx, wy, wz), r, u, lhs.LookVector, nil)
+		local function rotate(v: any)
+			return makeVector3(
+				r.X * v.X + u.X * v.Y + bk.X * v.Z,
+				r.Y * v.X + u.Y * v.Y + bk.Y * v.Z,
+				r.Z * v.X + u.Z * v.Y + bk.Z * v.Z
+			)
+		end
+		return makeCFrameWithBasis(
+			makeVector3(wx, wy, wz),
+			rotate(rhs.RightVector),
+			rotate(rhs.UpVector),
+			rotate(rhs.LookVector),
+			nil
+		)
 	end
 	return lhs
 end
 
 local CFrameGlobal = table.freeze({
 	new = makeCFrame,
+	Angles = function(x: number, y: number, z: number)
+		assert(x == 0 and z == 0, "headless CFrame.Angles supports yaw only")
+		local c, s = math.cos(y), math.sin(y)
+		return makeCFrameWithBasis(
+			makeVector3(0, 0, 0),
+			makeVector3(c, 0, -s),
+			makeVector3(0, 1, 0),
+			makeVector3(-s, 0, -c),
+			nil
+		)
+	end,
 	lookAt = function(atPos: any, lookAtPos: any, upAxis: any?)
 		assert(
 			type(atPos) == "table" and rawget(atPos, "__robloxType") == "Vector3",
@@ -1044,6 +1068,27 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 		local callerSrc = tostring(rawget(callerNode, "__sourcePath") or "")
 		local isInit = string.match(callerSrc, "/init%.luau?$") ~= nil
 			or string.match(callerSrc, "^init%.luau?$") ~= nil
+		if string.sub(relPath, 1, 6) == "@self/" then
+			-- Wally package self-reference: resolve against the package root itself.
+			local curr = callerNode
+			for seg in string.gmatch(string.sub(relPath, 7), "[^/]+") do
+				assert(curr ~= nil, "Package self require missing segment: " .. seg)
+				curr = curr:FindFirstChild(seg)
+			end
+			assert(curr ~= nil, "Unresolved package self require: " .. relPath)
+			return curr
+		end
+		if string.sub(relPath, 1, 1) ~= "." then
+			-- Absolute fixture paths resolve from the nearest service root.
+			local root = callerNode
+			while root.Parent ~= nil and root.Parent.Parent ~= nil do
+				root = root.Parent
+			end
+			local first = string.match(relPath, "^[^/]+")
+			local found = root ~= nil and root:FindFirstChild(first)
+			assert(found ~= nil, "Absolute require missing root segment: " .. relPath)
+			return found
+		end
 		local curr = if isInit then callerNode else callerNode.Parent
 		for seg in string.gmatch(relPath, "[^/]+") do
 			if seg == "." then
@@ -1107,11 +1152,25 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 			}, { __index = debug }),
 			Random = { new = makeRng },
 			warn = function(...: any) end,
-		}, { __index = _G })
+		}, {
+			-- Deliberate fallback for globals written by the host harness (e.g. the
+			-- cross-runner `Interop` bridge) in environments that cannot supply a
+			-- per-chunk env. Production modules never rely on globals.
+			__index = _G,
+		})
 
-		local chunk = compileFn(src, "@" .. srcPath, env)
-		local result = chunk()
+		local compileOk, chunk = pcall(compileFn, src, "@" .. srcPath, env)
+		if not compileOk then
+			loadingModules[moduleNode] = nil
+			error(chunk, 0)
+		end
+		local ok, result = pcall(chunk)
+		-- Always release the in-flight marker: a module that failed to load must be
+		-- retryable, and must never be reported as a circular require.
 		loadingModules[moduleNode] = nil
+		if not ok then
+			error(result, 0)
+		end
 		loadedModules[moduleNode] = result
 		return result
 	end
@@ -1182,8 +1241,12 @@ function Harness.createEnvironment(files: { [string]: string }, compileFn: Compi
 		DataStoreService = services.DataStoreService,
 		MessagingService = services.MessagingService,
 		dataStores = dataStores,
+		readSource = function(path: string): string?
+			return files[path]
+		end,
 		requireModule = customRequire,
 		createMockPlayer = createMockPlayer,
+		newSignal = makeSignalStub,
 		setFriends = function(userIdA: number, userIdB: number, areFriends: boolean)
 			friendPairs[makeFriendKey(userIdA, userIdB)] = if areFriends then true else nil
 		end,

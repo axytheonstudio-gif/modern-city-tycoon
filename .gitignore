@@ -10,6 +10,9 @@ achassis-sourcemap.json
 *.rbxmx
 *.lock
 
+# Optional local verification tooling (see tools/local_lune_host.mjs)
+/node_modules/
+
 # Luau profiling, coverage & traces
 coverage.out
 callgrind.out

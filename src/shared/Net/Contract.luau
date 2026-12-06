@@ -140,6 +140,71 @@ local ENDPOINTS: EndpointMap = Contract.validateDefinitions({
 		allowConcurrentInvoke = false,
 	}),
 
+	GetBuildingState = table.freeze({
+		kind = "Function" :: "Function",
+		direction = "ClientToServer" :: "ClientToServer",
+		argValidators = table.freeze({}),
+		rateLimit = table.freeze({ capacity = 4, refillPerSecond = 1 }),
+		allowConcurrentInvoke = false,
+	}),
+
+	PlaceBuilding = table.freeze({
+		kind = "Function" :: "Function",
+		direction = "ClientToServer" :: "ClientToServer",
+		argValidators = table.freeze({
+			Validators.identifier(64),
+			Validators.safeInteger(0, 23),
+			Validators.safeInteger(0, 23),
+			Validators.quarterTurn(),
+		}),
+		rateLimit = table.freeze({ capacity = 3, refillPerSecond = 1 }),
+		allowConcurrentInvoke = false,
+	}),
+
+	RemoveBuilding = table.freeze({
+		kind = "Function" :: "Function",
+		direction = "ClientToServer" :: "ClientToServer",
+		argValidators = table.freeze({ Validators.safeInteger(1, nil) }),
+		rateLimit = table.freeze({ capacity = 3, refillPerSecond = 1 }),
+		allowConcurrentInvoke = false,
+	}),
+
+	-- Phase 2.1: relocation and bounded undo/redo. Clients send only a UID they were
+	-- already shown, integer cells and a quarter turn; the server re-derives everything
+	-- else. Undo/redo carry the history sequence the client last observed.
+	MoveBuilding = table.freeze({
+		kind = "Function" :: "Function",
+		direction = "ClientToServer" :: "ClientToServer",
+		argValidators = table.freeze({
+			Validators.safeInteger(1, nil),
+			Validators.safeInteger(0, 23),
+			Validators.safeInteger(0, 23),
+			Validators.quarterTurn(),
+		}),
+		rateLimit = table.freeze({ capacity = 3, refillPerSecond = 1 }),
+		allowConcurrentInvoke = false,
+	}),
+
+	UndoBuildingAction = table.freeze({
+		kind = "Function" :: "Function",
+		direction = "ClientToServer" :: "ClientToServer",
+		argValidators = table.freeze({
+			Validators.safeInteger(0, 9007199254740990),
+		}),
+		rateLimit = table.freeze({ capacity = 3, refillPerSecond = 1 }),
+		allowConcurrentInvoke = false,
+	}),
+
+	RedoBuildingAction = table.freeze({
+		kind = "Function" :: "Function",
+		direction = "ClientToServer" :: "ClientToServer",
+		argValidators = table.freeze({
+			Validators.safeInteger(0, 9007199254740990),
+		}),
+		rateLimit = table.freeze({ capacity = 3, refillPerSecond = 1 }),
+		allowConcurrentInvoke = false,
+	}),
+
 	ProfileSnapshot = table.freeze({
 		kind = "Event" :: "Event",
 		direction = "ServerToClient" :: "ServerToClient",

@@ -16,13 +16,17 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Packages = ReplicatedStorage:WaitForChild("Packages")
 
+local EconomyBalance = require(Shared.Economy.EconomyBalance)
+local EconomyRules = require(Shared.Economy.EconomyRules)
 local ProfileMigrations = require(Shared.Data.ProfileMigrations)
 local ProfileSchema = require(Shared.Data.ProfileSchema)
 local Signal = require(Packages.Signal)
 local TableUtil = require(Packages.TableUtil)
 local Types = require(Shared.Core.Types)
 
+local EconomyService = require(script.Parent.EconomyService)
 local ProfileStore = require(script.Parent.Parent.Vendor.ProfileStore)
+local TelemetryService = require(script.Parent.TelemetryService)
 
 local STORE_NAME = "MCT_PlayerProfiles_v1"
 
@@ -35,11 +39,21 @@ local DataService = {
 	Name = "DataService",
 	Priority = 100, -- Boots before gameplay services that depend on persisted state
 	ProfileLoaded = Signal.new(),
+	ProfileUpdated = Signal.new(),
 	ProfileReleasing = Signal.new(),
 }
 
+local SAVE_REQUEST_DELAY_SECONDS = EconomyBalance.SAVE_REQUEST_DEBOUNCE_SECONDS
+
+export type StarterGrantConfig = {
+	startingCash: number,
+	maxCash: number,
+}
+
+local starterGrantConfig: StarterGrantConfig? = nil
 local store: any = nil
 local sessions: { [Player]: LoadedSession } = {}
+local saveScheduled: { [Player]: boolean } = {}
 
 local function keyForUserId(userId: number): string
 	return string.format("Player_%d", userId)
@@ -110,6 +124,7 @@ function DataService:OnPlayerAdded(player: Player)
 	sessions[player] = session
 
 	profile.OnSessionEnd:Connect(function()
+		saveScheduled[player] = nil
 		if sessions[player] == session then
 			DataService.ProfileReleasing:Fire(player)
 			sessions[player] = nil
@@ -119,16 +134,106 @@ function DataService:OnPlayerAdded(player: Player)
 		end
 	end)
 
+	-- Q2: one-time non-earned top-up BEFORE the first ProfileLoaded snapshot so the
+	-- client never sees $0 followed by a correction. Runs only when explicitly
+	-- configured (production leaves this nil until Studio/DataStore acceptance).
+	local grantConfig = starterGrantConfig
+	if grantConfig ~= nil and session.data.progression.completedMilestones.starter_grant == nil then
+		local granted = DataService.mutate(player, function(draft: ProfileSchema.PlayerProfileData)
+			local ok, grantErr = EconomyService.claimStarterGrant(
+				draft,
+				grantConfig.startingCash,
+				grantConfig.maxCash
+			)
+			if not ok then
+				error(grantErr)
+			end
+		end)
+		if granted.ok then
+			TelemetryService.increment("starterGrants")
+			DataService.requestSave(player)
+		else
+			warn(
+				string.format(
+					"[DataService] Starter grant failed for UserId %d: %s",
+					player.UserId,
+					tostring(granted.err)
+				)
+			)
+		end
+	end
+
 	DataService.ProfileLoaded:Fire(player, ProfileSchema.toClientSnapshot(session.data))
 end
 
+function DataService.configureStarterGrant(config: StarterGrantConfig?)
+	if config == nil then
+		starterGrantConfig = nil
+		return true
+	end
+	if
+		not EconomyRules.isWholeAmount(config.startingCash)
+		or not EconomyRules.isWholeAmount(config.maxCash)
+		or config.maxCash < 1
+		or config.startingCash > config.maxCash
+	then
+		return false
+	end
+	starterGrantConfig = table.freeze({
+		startingCash = config.startingCash,
+		maxCash = config.maxCash,
+	})
+	return true
+end
+
 function DataService:OnPlayerRemoving(player: Player)
+	saveScheduled[player] = nil
 	local session = sessions[player]
 	if session ~= nil then
 		DataService.ProfileReleasing:Fire(player)
 		sessions[player] = nil
 		session.rawProfile:EndSession()
 	end
+end
+
+--[[
+	Requests a deferred ProfileStore save outside any `mutate` callback (P3).
+	ProfileStore `Profile:Save()` spawns `SaveProfileAsync` internally; we coalesce
+	bursts per player and verify the session is still the active one before saving.
+	Returns false when coalesced or when no active session exists.
+]]
+function DataService.requestSave(player: Player): boolean
+	local session = sessions[player]
+	if session == nil or not session.rawProfile:IsActive() then
+		saveScheduled[player] = nil
+		return false
+	end
+	if saveScheduled[player] then
+		return false
+	end
+	saveScheduled[player] = true
+	task.delay(SAVE_REQUEST_DELAY_SECONDS, function()
+		saveScheduled[player] = nil
+		if sessions[player] ~= session or not session.rawProfile:IsActive() then
+			return
+		end
+		TelemetryService.increment("profileSaveRequests")
+		local ok, saveErr = pcall(function(): any
+			session.rawProfile:Save()
+			return nil
+		end)
+		if not ok then
+			TelemetryService.increment("profileSaveFailures")
+			warn(
+				string.format(
+					"[DataService] Deferred save failed for UserId %d: %s",
+					player.UserId,
+					tostring(saveErr)
+				)
+			)
+		end
+	end)
+	return true
 end
 
 function DataService.isLoaded(player: Player): boolean
@@ -159,21 +264,45 @@ function DataService.mutate(
 	end
 
 	local draft = TableUtil.Copy(session.data, true)
-	local okCall, callErr = pcall(mutator, draft)
+	local okCall, callErr = pcall(function(): any
+		mutator(draft)
+		return nil
+	end)
 	if not okCall then
-		return { ok = false, err = string.format("mutation_error:%s", tostring(callErr)) }
+		TelemetryService.increment("profileMutationFailures")
+		-- Full diagnostic detail stays in server logs; callers receive only stable
+		-- domain codes so server script paths never reach RPC replies or toasts.
+		warn(
+			string.format(
+				"[DataService] Mutation raised for UserId %d: %s",
+				player.UserId,
+				tostring(callErr)
+			)
+		)
+		return { ok = false, err = "mutation_failed" }
 	end
 
 	local valid, validErr = ProfileSchema.validate(draft)
 	if not valid then
-		return { ok = false, err = string.format("schema_violation:%s", tostring(validErr)) }
+		TelemetryService.increment("profileSchemaRejections")
+		warn(
+			string.format(
+				"[DataService] Mutation rejected by schema for UserId %d: %s",
+				player.UserId,
+				tostring(validErr)
+			)
+		)
+		return { ok = false, err = "schema_violation" }
 	end
 
 	session.data = draft
 	session.rawProfile.Data = draft
+	local snapshot = ProfileSchema.toClientSnapshot(draft)
+	-- Fire a separate deep copy so subscribers cannot mutate the returned result.
+	DataService.ProfileUpdated:Fire(player, ProfileSchema.toClientSnapshot(draft))
 	return {
 		ok = true,
-		value = ProfileSchema.toClientSnapshot(draft),
+		value = snapshot,
 	}
 end
 

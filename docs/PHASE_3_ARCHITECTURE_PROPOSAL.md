@@ -1,7 +1,7 @@
 # AXYTHEON — MODERN CITY TYCOON
 ## Phase 3 Architecture Proposal & Decision Record
 
-**Status:** For review — nothing approved, nothing implemented
+**Status:** **D1–D10 + Q1–Q3 APPROVED (D3–D10 provisionally, 2026-12-05)** after Friday engineering review. Phase 3A (`docs/PHASE_3A_COMPLETION_REPORT.md`) and Phase 3B (`docs/PHASE_3B_COMPLETION_REPORT.md`, `943c815`, 152/152 specs & push/PR CI green, including Friday final-review P1/P2 fixes) are implemented with all Friday corrections. **Production economy remains disabled** (`EconomyBalance.PRODUCTION_ACTIVATED = false`, `economyEnabled = false`, catalog `cost = nil`, protocol `0.4.0-phase2.1`) pending real Studio + live DataStore acceptance and explicit owner activation/merge authorization.
 **Baseline:** `arena/30408ded-modern-city-tycoon` @ `609dc83db99a65e551405eb4dcaf67c5b70737f8`
 **Supersedes:** §4 and §11 of `docs/PHASE_3_PLANNING_REPORT.md` (module table and decision list), which were too thin to approve against
 **Verification:** direct static inspection of the baseline. No Studio, mobile, multi-client, or live-DataStore testing was performed and none is claimed.
@@ -16,11 +16,11 @@ Reviewing the code against the earlier report surfaced two claims that were impr
 
 The report said a failed mutation "cannot corrupt saved state." That is true but incomplete. `DataService.mutate` validates the draft and assigns `session.rawProfile.Data = draft`. It does **not** write to the DataStore:
 
-- There is **no `:Save()` call anywhere in `src/`** — only inside the vendored ProfileStore itself.
-- ProfileStore autosaves on a **300-second** cycle (`AUTO_SAVE_PERIOD = 300`).
-- `EndSession()` on player leave performs the durable write.
+- **Update (Phase 3A/3B):** `DataService.requestSave(player)` now schedules a coalesced (2 s debounce) `Profile:Save()` **strictly after commit** — after economic player actions, after the Q2 starter grant, and at most once per **60 s** per earning player for passive income (Q1).
+- ProfileStore also autosaves on a **300-second** cycle (`AUTO_SAVE_PERIOD = 300`), and `EndSession()` on player leave performs the final write.
+- **No strict durability guarantee (Friday #2):** at `$1,500/min = $25/s`, 60 s + 2 s debounce leaves **~$1,550 nominal** passive income unsaved in a crash window, plus DataStore latency/throttling/outage exposure (up to 300 s or more if writes fail).
 
-So `mutate` is **atomic in memory** and **eventually durable**. There is a window of up to 300 s where committed state can be lost.
+So `mutate` is **atomic in memory** and **best-effort eventually durable** — never claimed strictly durable.
 
 **Why this is good news for the economy:** money and layout live in the *same* profile table and are written in the *same* `mutate` call. A crash inside the window reverts **both together**. You cannot end up having paid for a building you do not own, or owning a building you did not pay for. The invariant is structural, not something the economy layer has to defend.
 
@@ -33,7 +33,7 @@ The report said Phase 3B "requires schema v3" with a v2→v3 migration. More pre
 - `ProfileSchema.reconcile` runs `deepReconcileTable`, which **backfills any missing key from `DEFAULT_TEMPLATE`** recursively.
 - `ProfileSchema.validate` checks required keys but **does not reject unknown keys**.
 
-So adding new top-level fields is handled automatically on load. A version bump is still advisable as a discipline signal, but **no bespoke migration code is required for additive fields**. This removes most of the risk from milestone B1.
+So adding new top-level fields is handled automatically on load. A version bump is still advisable as a discipline signal, but **no bespoke migration step is required for additive fields**. Phase 3B kept schema **v2**: `reconcile` backfills `economy.xpDollarCarry = 0` and self-heals legacy out-of-range carries (`% 12`, `% 10`) so tightening `fractionalCarry` to `0..11` never rejects an older v2 record.
 
 ---
 
@@ -275,7 +275,7 @@ Each is stated with what it actually controls, the options, my recommendation, a
 
 ---
 
-### D1 — Is this document the "approved transaction design"?
+### D1 — Is this document the "approved transaction design"? — ✅ APPROVED (2026-12-05)
 
 **Controls:** whether Phase 3B may start at all. Your constraint forbids activating currency without an approved transaction design.
 
@@ -287,7 +287,7 @@ Each is stated with what it actually controls, the options, my recommendation, a
 
 ---
 
-### D2 — How do undo/redo interact with money?
+### D2 — How do undo/redo interact with money? — ✅ APPROVED: Option A (2026-12-05)
 
 **Controls:** the single largest exploit surface. This is where my earlier report was wrong, and I want to flag it explicitly.
 
@@ -371,7 +371,7 @@ There are two coherent models. Only one preserves Phase 2.1 intact.
 
 ---
 
-### D7 — Is the 8-plot ceiling acceptable for Phase 3?
+### D7 — Is the 8-plot ceiling acceptable for Phase 3? — Implemented in Milestone 1 (awaiting sign-off)
 
 **Controls:** whether 3A ships degraded-arrival or a larger world.
 
@@ -425,21 +425,19 @@ The result shape of five existing endpoints changes (added `wallet`). That is a 
 
 ## 10. Review Checklist
 
-Approve or amend each. Nothing proceeds until D1 and D2 are settled; the rest can be decided later in 3B without blocking 3A.
+D1–D10 and Q1–Q3 were approved by the owner on 2026-12-05 following Friday's review (`docs/PHASE_3_BALANCE_SHEET_DRAFT.md` §6), subject to Friday's five corrections (landed in `docs/PHASE_3B_COMPLETION_REPORT.md`) and Studio + live DataStore acceptance before activation.
 
-| # | Decision | Recommendation | Your call |
+| # | Decision | Approved value | Owner call |
 | --- | --- | --- | --- |
-| D1 | Approve this as the transaction design | **Approve** | ☐ |
-| D2 | Undo/redo ↔ money | **A — mirrored `cashDelta`** | ☐ |
-| D3 | Refund ratio | **50 %, rounded down** | ☐ |
-| D4 | Offline income | **Online only** | ☐ |
-| D5 | Income model | **Per-building × category** | ☐ |
-| D6 | Currency | **Integer, bounded, `STARTING_CASH` const** | ☐ |
-| D7 | 8-plot ceiling | **Keep 8 + degraded arrival** | ☐ |
-| D8 | Vehicles | **Defer to Phase 4** | ☐ |
-| D9 | Robux monetisation | **Not in Phase 3** | ☐ |
-| D10 | Protocol bump | **Yes → `0.5.0-phase3`** | ☐ |
+| D1 | Approve this as the transaction design | **Approve** | ✅ **Approved 2026-12-05** (shipped 3A) |
+| D2 | Undo/redo ↔ money | **A — mirrored `cashDelta`** | ✅ **Approved Option A 2026-12-05** (shipped 3A) |
+| D3 | Refund ratio | **50 %, rounded down** | ✅ **Provisionally approved 2026-12-05** (3B gated off) |
+| D4 | Offline income | **Online only (5 s integer-exact tick + missed-tick catch-up)** | ✅ **Provisionally approved 2026-12-05** (3B gated off) |
+| D5 | Income model | **Per-building × category; `MAX_CITY_INCOME = $1,500/min`** | ✅ **Provisionally approved 2026-12-05** (3B gated off) |
+| D6 | Currency | **Integer; `STARTING_CASH = $1,000` (Q2 grant-once top-up); `MAX_CASH = $999,999,999`** | ✅ **Provisionally approved 2026-12-05** (3B gated off) |
+| D7 | 8-plot ceiling | **Keep 8 + degraded arrival** (built in M1) | ✅ **Provisionally approved 2026-12-05** |
+| D8 | Vehicles | **Defer to Phase 4** | ✅ **Provisionally approved 2026-12-05** |
+| D9 | Robux monetisation | **Not in Phase 3** | ✅ **Provisionally approved 2026-12-05** |
+| D10 | Protocol bump | **Yes → `0.5.0-phase3` ONLY at actual activation** | ✅ **Provisionally approved 2026-12-05 — deferred to activation** |
 
-**If everything above is approved as recommended**, Phase 3A can begin immediately (it is unblocked by any of these), and Phase 3B can begin at milestone B1.
-
-**No source code was modified, no branch or commit created, no pull request touched, and nothing published.**
+Phase 3B is implemented behind `EconomyBalance.PRODUCTION_ACTIVATED = false`. Activation, D10 protocol bump, merging PR #2 / un-drafting & merging PR #5, and publishing all remain **blocked** on Studio + live DataStore acceptance and explicit owner authorization. Nothing has been merged to `main` or published to Roblox.
