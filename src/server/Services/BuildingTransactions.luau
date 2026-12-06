@@ -1106,7 +1106,7 @@ function BuildingTransactions.create(options: Options): any
 					local applied, deltaErr = EconomyService.applyDelta(
 						draft,
 						delta,
-						operation.kind .. ":" .. operation.id,
+						operation.kind .. ":" .. (operation.id or "unknown"),
 						activePolicy.maxCash
 					)
 					if not applied then
