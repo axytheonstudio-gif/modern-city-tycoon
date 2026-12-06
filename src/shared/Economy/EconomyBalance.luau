@@ -89,10 +89,7 @@ function EconomyBalance.isActivated(): boolean
 end
 
 function EconomyBalance.createPolicy(): EconomyRules.TransactionPolicy
-	local overrides: { [string]: number } = {}
-	for id, price in PRICES do
-		overrides[id] = price
-	end
+	local overrides: { [string]: number } = table.clone(PRICES)
 	return table.freeze({
 		refundRatio = EconomyBalance.REFUND_RATIO,
 		maxCash = EconomyBalance.MAX_CASH,
