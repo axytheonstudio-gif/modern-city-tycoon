@@ -48,6 +48,7 @@ export type WalletData = {
 
 export type EconomyData = {
 	fractionalCarry: number,
+	xpDollarCarry: number,
 }
 
 export type ProgressionData = {
@@ -117,6 +118,7 @@ local DEFAULT_TEMPLATE: PlayerProfileData = {
 	},
 	economy = {
 		fractionalCarry = 0,
+		xpDollarCarry = 0,
 	},
 	progression = {
 		level = 1,
@@ -154,6 +156,8 @@ local quarterTurnValidator = Validators.quarterTurn()
 local idValidator = Validators.identifier(64)
 local ledgerReasonValidator = Validators.boundedString(1, 64)
 local signedSafeInt = Validators.safeInteger(nil, nil)
+local fractionalCarryValidator = Validators.safeInteger(0, 11)
+local xpDollarCarryValidator = Validators.safeInteger(0, 9)
 
 local function isContiguousArray(tbl: { [any]: any }): boolean
 	local count = 0
@@ -217,6 +221,8 @@ local ProfileSchema = {}
 ProfileSchema.CURRENT_SCHEMA_VERSION = CURRENT_SCHEMA_VERSION
 ProfileSchema.MAX_PROCESSED_RECEIPTS = MAX_PROCESSED_RECEIPTS
 ProfileSchema.MAX_LEDGER_ENTRIES = MAX_LEDGER_ENTRIES
+ProfileSchema.MAX_FRACTIONAL_CARRY = 11
+ProfileSchema.MAX_XP_DOLLAR_CARRY = 9
 
 function ProfileSchema.createDefault(): PlayerProfileData
 	return TableUtil.Copy(DEFAULT_TEMPLATE, true)
@@ -314,10 +320,16 @@ function ProfileSchema.validate(candidate: any): (boolean, string?)
 		return false, walletErr
 	end
 
-	-- Economy (server-only accrual state; Phase 3A keeps fractionalCarry integer 0)
+	-- Economy (server-only accrual state; Q3: twelfths 0..11 + earned-$ carry 0..9)
 	local economy = candidate.economy
-	if not t.table(economy) or not nonNegativeSafeInt(economy.fractionalCarry) then
-		return false, "economy.fractionalCarry must be a non-negative integer"
+	if not t.table(economy) then
+		return false, "missing economy table"
+	end
+	if not fractionalCarryValidator(economy.fractionalCarry) then
+		return false, "economy.fractionalCarry must be an integer in 0..11"
+	end
+	if not xpDollarCarryValidator(economy.xpDollarCarry) then
+		return false, "economy.xpDollarCarry must be an integer in 0..9"
 	end
 
 	-- Progression

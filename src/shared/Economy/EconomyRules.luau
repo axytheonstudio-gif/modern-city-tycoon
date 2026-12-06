@@ -6,10 +6,16 @@
 	- D1 (transaction design) and D2 Option A (mirrored cashDelta) are APPROVED.
 	- D3–D10 and all numeric tuning values remain UNAPPROVED: production passes no
 	  TransactionPolicy, so every economic path fails closed (`economy_unavailable`).
-	- Contains NO game:GetService, NO Instances, NO mutable state. 100% table-testable.
+	- Pure table math over Catalog definitions only: NO Instances, NO mutable state.
 ]]
 
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Catalog = require(Shared.Buildings.BlueprintCatalog)
+
 local MAX_SAFE_INTEGER = 9007199254740991
+local TICKS_PER_MINUTE = 12
+local MAX_FRACTIONAL_CARRY = TICKS_PER_MINUTE - 1
 
 export type PricedDefinition = {
 	id: string,
@@ -129,6 +135,122 @@ function EconomyRules.mirrorDelta(cashDelta: number?): number?
 		return nil
 	end
 	return -cashDelta
+end
+
+function EconomyRules.isValidCarry(value: any): boolean
+	return EconomyRules.isWholeAmount(value) and value <= MAX_FRACTIONAL_CARRY
+end
+
+--[[
+	D5: effective per-building income = floor(baseRate * categoryMultiplier + 1e-9).
+	An unset income rate (e.g. decorations or unpriced fixtures) earns 0, never nil.
+	Returns nil only when the blueprint or multiplier is malformed.
+]]
+function EconomyRules.effectiveBuildingIncome(
+	def: any,
+	incomeOverrides: { [string]: number }?,
+	categoryMultipliers: { [string]: number }?
+): number?
+	if type(def) ~= "table" or type(def.id) ~= "string" or type(def.category) ~= "string" then
+		return nil
+	end
+	local base: any = if incomeOverrides ~= nil then incomeOverrides[def.id] else nil
+	if base == nil then
+		base = def.incomePerMinute
+	end
+	if base == nil then
+		return 0
+	end
+	if not EconomyRules.isWholeAmount(base) or base > Catalog.MAX_INCOME_PER_MINUTE then
+		return nil
+	end
+	local multiplier: any = 1.0
+	if categoryMultipliers ~= nil then
+		local configured = categoryMultipliers[def.category]
+		if configured ~= nil then
+			multiplier = configured
+		end
+	end
+	if not isFinite(multiplier) or multiplier < 0 or multiplier > 1000 then
+		return nil
+	end
+	return math.floor(base * multiplier + 1e-9)
+end
+
+--[[
+	D5: sums effective per-building rates over committed layout pieces and clamps to
+	`maxCityIncome`. Fails closed (`nil, "invalid_layout"`) on unknown blueprints,
+	non-table layouts, per-blueprint counts above `maxCount`, or invalid multipliers.
+]]
+function EconomyRules.cityIncomePerMinute(
+	pieces: any,
+	incomeOverrides: { [string]: number }?,
+	categoryMultipliers: { [string]: number }?,
+	maxCityIncome: any
+): (number?, string?)
+	if type(pieces) ~= "table" then
+		return nil, "invalid_layout"
+	end
+	if not EconomyRules.isWholeAmount(maxCityIncome) or maxCityIncome < 1 then
+		return nil, "invalid_limit"
+	end
+	local counts: { [string]: number } = {}
+	local total = 0
+	for _, piece in pieces do
+		if type(piece) ~= "table" or type(piece.id) ~= "string" then
+			return nil, "invalid_layout"
+		end
+		local def = Catalog.get(piece.id)
+		if def == nil then
+			return nil, "invalid_layout"
+		end
+		local nextCount = (counts[def.id] or 0) + 1
+		if nextCount > def.maxCount then
+			return nil, "invalid_layout"
+		end
+		counts[def.id] = nextCount
+		local earned =
+			EconomyRules.effectiveBuildingIncome(def, incomeOverrides, categoryMultipliers)
+		if earned == nil then
+			return nil, "invalid_income_config"
+		end
+		-- Clamp accumulation but KEEP validating remaining pieces: an early return
+		-- at the cap would skip an invalid/unknown piece later in the layout.
+		if earned >= (maxCityIncome :: number) - total then
+			total = maxCityIncome :: number
+		else
+			total += earned
+		end
+	end
+	return total, nil
+end
+
+--[[
+	Q3: exact O(1) accrual over `tickCount` 5-second ticks using integer twelfths:
+	  total      = carry + ratePerMinute * tickCount
+	  payout     = floor(total / 12)
+	  nextCarry  = total % 12   (always 0..11)
+	Algebraically identical to running `tickCount` sequential single ticks, so
+	scheduler hitches / missed intervals catch up with zero drift.
+]]
+function EconomyRules.accrueTicks(
+	carry: any,
+	ratePerMinute: any,
+	tickCount: any
+): (number?, number?)
+	if not EconomyRules.isValidCarry(carry) then
+		return nil, nil
+	end
+	if
+		not EconomyRules.isWholeAmount(ratePerMinute) or not EconomyRules.isWholeAmount(tickCount)
+	then
+		return nil, nil
+	end
+	if ratePerMinute > 0 and tickCount > math.floor((MAX_SAFE_INTEGER - carry) / ratePerMinute) then
+		return nil, nil
+	end
+	local total = carry + ratePerMinute * tickCount
+	return math.floor(total / TICKS_PER_MINUTE), total % TICKS_PER_MINUTE
 end
 
 return table.freeze(EconomyRules)

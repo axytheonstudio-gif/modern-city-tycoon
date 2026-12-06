@@ -105,6 +105,22 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 	local inspectToggle = button(gui, "ⓘ", UDim2.fromOffset(48, 48), UDim2.new(1, -124, 1, -120))
 	inspectToggle.TextSize = 20
 
+	-- Phase 3B economy readout: HIDDEN unless the server reports an active economy.
+	local economyFrame = Instance.new("Frame")
+	economyFrame.Name = "EconomyStatus"
+	economyFrame.AnchorPoint = Vector2.new(1, 0)
+	economyFrame.Position = UDim2.new(1, -12, 0, 12)
+	economyFrame.Size = UDim2.fromOffset(252, 44)
+	economyFrame.BackgroundColor3 = palette.SurfacePrimary
+	economyFrame.BorderSizePixel = 0
+	economyFrame.Visible = false
+	economyFrame.Parent = gui
+	corner(economyFrame, 10)
+	local economyLabel = label(economyFrame, "", UDim2.new(1, -16, 1, 0), UDim2.fromOffset(8, 0))
+	economyLabel.Name = "EconomyText"
+	economyLabel.Font = Enum.Font.GothamBold
+	economyLabel.TextSize = 12
+
 	local panel = Instance.new("Frame")
 	panel.Name = "Catalogue"
 	panel.AnchorPoint = Vector2.new(1, 0.5)
@@ -393,7 +409,7 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 			if state == nil then
 				return
 			end
-			local owned = BuildingInfo.list(state.cityLayout.pieces)
+			local owned = BuildingInfo.list(state.cityLayout.pieces, state.economy)
 			if #owned == 0 then
 				local empty = label(
 					scroll,
@@ -415,13 +431,31 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 					local blueprintId = def.id
 					local unlocked = state ~= nil
 						and Catalog.isUnlocked(def, state.unlockedBlueprints)
+					local actionLine = if unlocked then "SELECT BLUEPRINT" else "LOCKED / LOADING"
+					local econ = if state ~= nil then state.economy else nil
+					if type(econ) == "table" and econ.enabled == true then
+						local price = if type(econ.prices) == "table"
+							then econ.prices[def.id]
+							else nil
+						local income = if type(econ.incomes) == "table"
+							then econ.incomes[def.id]
+							else nil
+						if type(price) == "number" then
+							actionLine = string.format(
+								"$%d  ·  +$%d/min  ·  %s",
+								price,
+								if type(income) == "number" then income else 0,
+								actionLine
+							)
+						end
+					end
 					local text = string.format(
 						"%s  ·  %d × %d cells\n%s\n%s",
 						def.name,
 						def.width,
 						def.depth,
 						def.description,
-						if unlocked then "SELECT BLUEPRINT" else "LOCKED / LOADING"
+						actionLine
 					)
 					local card =
 						button(scroll, text, UDim2.new(1, -8, 0, 90), UDim2.fromOffset(0, 0))
@@ -502,6 +536,44 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 		end
 	end)
 
+	function hud.setEconomy(_self: any, info: any)
+		if type(info) ~= "table" or info.enabled ~= true then
+			economyFrame.Visible = false
+			subtitle.Text = "Costs disabled for this prototype"
+		else
+			local cash = if type(info.cash) == "number" then info.cash else 0
+			local rate = if type(info.cityIncomePerMinute) == "number"
+				then info.cityIncomePerMinute
+				else 0
+			local cap = if type(info.maxCityIncome) == "number" then info.maxCityIncome else 1500
+			local lvl = if type(info.level) == "number" then info.level else 1
+			local xp = if type(info.xp) == "number" then info.xp else 0
+			local req = if type(info.xpRequired) == "number" then info.xpRequired else 100
+			local capTag = if rate >= cap then " (CAP)" else ""
+			local cashStr =
+				tostring(cash):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+			economyLabel.Text = string.format(
+				"$%s  ·  +$%d/min%s\nLv %d  ·  %d / %d XP",
+				cashStr,
+				rate,
+				capTag,
+				lvl,
+				xp,
+				req
+			)
+			economyFrame.Visible = true
+			subtitle.Text = "Cash purchases · 50% floor demolition refund"
+		end
+		if toast ~= nil then
+			toast.Position = UDim2.new(0.5, 0, 0, if economyFrame.Visible then 64 else 8)
+		end
+	end
+	function hud.isEconomyVisible(_self: any): boolean
+		return economyFrame.Visible
+	end
+	function hud.getEconomyText(_self: any): string
+		return economyLabel.Text
+	end
 	function hud.setState(_self: any, value: any)
 		state = value
 		if value ~= nil and type(value.history) == "table" then
@@ -518,7 +590,8 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 				inspectedUid = nil
 				infoPanel.Visible = false
 			else
-				local refreshed = BuildingInfo.find(value.cityLayout.pieces, inspectedUid)
+				local refreshed =
+					BuildingInfo.find(value.cityLayout.pieces, inspectedUid, value.economy)
 				if refreshed == nil then
 					inspectedUid = nil
 					infoPanel.Visible = false
@@ -597,7 +670,7 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 		toolbar.Size = UDim2.fromOffset(math.max(220, math.min(440, viewport.X - 24)), 94)
 		toast.Size = UDim2.fromOffset(math.max(220, math.min(360, viewport.X - 24)), 40)
 		toast.AnchorPoint = Vector2.new(0.5, 0)
-		toast.Position = UDim2.new(0.5, 0, 0, 8)
+		toast.Position = UDim2.new(0.5, 0, 0, if economyFrame.Visible then 64 else 8)
 		local infoWidth = math.max(260, math.min(340, viewport.X - 32))
 		local infoHeight = math.max(280, math.min(340, viewport.Y - 32))
 		infoPanel.Size = UDim2.fromOffset(infoWidth, infoHeight)

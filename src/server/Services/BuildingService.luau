@@ -2,9 +2,11 @@
 -- Server lifecycle adapter for building transactions. Registered after PlotService
 -- so a loaded profile and assigned plot are available during restoration.
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local BuildingRenderer = require(script.Parent.Parent.World.BuildingRenderer)
 local BuildingTransactions = require(script.Parent.BuildingTransactions)
 local DataService = require(script.Parent.DataService)
+local EconomyBalance = require(ReplicatedStorage:WaitForChild("Shared").Economy.EconomyBalance)
 local PlotService = require(script.Parent.PlotService)
 local TelemetryService = require(script.Parent.TelemetryService)
 
@@ -37,9 +39,13 @@ function BuildingService:Init()
 		dataService = DataService,
 		plotManager = plots,
 		renderer = BuildingRenderer.create(world.plotRefs),
-		-- Production economy stays disabled until D3-D10 & the balance sheet are
-		-- owner-approved: no policy is injected, so all catalog defs stay unpriced.
-		economyEnabled = false,
+		-- D3-D10 are owner-approved, but activation remains gated until real Studio
+		-- + live DataStore acceptance and explicit owner sign-off (Friday #5).
+		economyEnabled = EconomyBalance.isActivated(),
+		economy = if EconomyBalance.isActivated() then EconomyBalance.createPolicy() else nil,
+		incomeOverrides = EconomyBalance.INCOME_PER_MINUTE,
+		categoryMultipliers = EconomyBalance.CATEGORY_MULTIPLIERS,
+		maxCityIncome = EconomyBalance.MAX_CITY_INCOME,
 		requestSave = DataService.requestSave,
 		onDiagnostic = TelemetryService.increment,
 		onPlotQuarantined = PlotService.quarantinePlot,

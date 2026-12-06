@@ -19,6 +19,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 
 local EconomyRules = require(Shared.Economy.EconomyRules)
 local ProfileSchema = require(Shared.Data.ProfileSchema)
+local ProgressionService = require(script.Parent.ProgressionService)
 
 local MAX_SAFE_INTEGER = EconomyRules.MAX_SAFE_CASH
 local MAX_LEDGER_ENTRIES = ProfileSchema.MAX_LEDGER_ENTRIES
@@ -74,7 +75,7 @@ function EconomyService.debit(
 	draft: any,
 	amount: any,
 	reason: any,
-	_maxCash: number?
+	maxCash: number?
 ): (boolean, string?)
 	if not EconomyRules.isWholeAmount(amount) then
 		return false, "invalid_amount"
@@ -86,12 +87,23 @@ function EconomyService.debit(
 	if wallet == nil then
 		return false, "invalid_wallet_state"
 	end
-	local spend: number = amount
-	if spend == 0 then
-		return true, nil
+	local cap = resolveCap(maxCash)
+	if cap == nil then
+		return false, "invalid_limit"
 	end
+	local spend: number = amount
 	if wallet.cash < spend then
 		return false, "insufficient_funds"
+	end
+	-- Friday review #1: enforce the post-debit maxCash invariant, including when the
+	-- existing balance is ALREADY above cap. A debit may spend an over-cap balance
+	-- back down to <= cap (recovery), but no successful debit (even $0) may leave
+	-- `balanceAfter > cap`. `wallet.cash >= spend` keeps subtraction exact.
+	if wallet.cash - spend > cap then
+		return false, "cash_limit_exceeded"
+	end
+	if spend == 0 then
+		return true, nil
 	end
 	wallet.cash -= spend
 	appendLedger(wallet, -spend, reason :: string)
@@ -119,12 +131,20 @@ local function creditInternal(
 	if cap == nil then
 		return false, "invalid_limit"
 	end
+	-- An already over-cap balance violates the configured invariant even for $0.
+	if wallet.cash > cap then
+		return false, "cash_limit_exceeded"
+	end
 	local gain: number = amount
 	if gain == 0 then
 		return true, nil
 	end
+	if countAsEarned and not ProgressionService.validateDraft(draft) then
+		-- Validate progression BEFORE touching wallet so a failed check is atomic.
+		return false, "invalid_progression_state"
+	end
 	-- Subtraction comparison cannot overflow IEEE-754 safe-integer precision.
-	if wallet.cash > cap or gain > cap - wallet.cash then
+	if gain > cap - wallet.cash then
 		return false, "cash_limit_exceeded"
 	end
 	wallet.cash += gain
@@ -136,6 +156,12 @@ local function creditInternal(
 		end
 	end
 	appendLedger(wallet, gain, reason :: string)
+	if countAsEarned then
+		local xpOk, xpErr = ProgressionService.grantEarnedDollars(draft, gain)
+		if not xpOk then
+			return false, xpErr
+		end
+	end
 	return true, nil
 end
 
@@ -150,7 +176,7 @@ function EconomyService.credit(
 	return creditInternal(draft, amount, reason, maxCash, false)
 end
 
--- Credits earned cash (passive income, milestone rewards) with saturating lifetime.
+-- Credits earned cash (passive income) with saturating lifetime + 1 XP per $10 earned.
 function EconomyService.creditEarned(
 	draft: any,
 	amount: any,
@@ -182,6 +208,55 @@ function EconomyService.applyDelta(
 		return EconomyService.debit(draft, -cashDelta, reason, maxCash)
 	end
 	return EconomyService.credit(draft, cashDelta, reason, maxCash)
+end
+
+--[[
+	Q2 (owner-approved 2026-12-05): one-time top-up to `max(wallet.cash, startingCash)`
+	protected by `progression.completedMilestones.starter_grant`. Uses non-earned
+	`credit`, so `lifetimeCashEarned` and XP are NEVER incremented by the grant.
+	Even if a crash lost the marker before save, `max(cash, startingCash)` can never
+	raise an existing balance above `startingCash`, so replay cannot compound wealth.
+]]
+function EconomyService.claimStarterGrant(
+	draft: any,
+	startingCash: any,
+	maxCash: any,
+	now: number?
+): (boolean, string?)
+	if not EconomyRules.isWholeAmount(startingCash) then
+		return false, "invalid_amount"
+	end
+	local cap = resolveCap(maxCash)
+	if cap == nil or startingCash > cap then
+		return false, "invalid_limit"
+	end
+	local ts = if now ~= nil then now else os.time()
+	if not EconomyRules.isWholeAmount(ts) then
+		return false, "invalid_timestamp"
+	end
+	local wallet = readWallet(draft)
+	if wallet == nil then
+		return false, "invalid_wallet_state"
+	end
+	if
+		type(draft.progression) ~= "table"
+		or type(draft.progression.completedMilestones) ~= "table"
+	then
+		return false, "invalid_progression_state"
+	end
+	local milestones = draft.progression.completedMilestones
+	if milestones.starter_grant ~= nil then
+		return true, nil
+	end
+	local topUp = math.max(0, startingCash - wallet.cash)
+	if topUp > 0 then
+		local credited, creditErr = EconomyService.credit(draft, topUp, "starter_grant", cap)
+		if not credited then
+			return false, creditErr
+		end
+	end
+	milestones.starter_grant = ts
+	return true, nil
 end
 
 return table.freeze(EconomyService)

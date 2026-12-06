@@ -16,12 +16,15 @@ local RunService = game:GetService("RunService")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Packages = ReplicatedStorage:WaitForChild("Packages")
 
+local EconomyBalance = require(Shared.Economy.EconomyBalance)
+local EconomyRules = require(Shared.Economy.EconomyRules)
 local ProfileMigrations = require(Shared.Data.ProfileMigrations)
 local ProfileSchema = require(Shared.Data.ProfileSchema)
 local Signal = require(Packages.Signal)
 local TableUtil = require(Packages.TableUtil)
 local Types = require(Shared.Core.Types)
 
+local EconomyService = require(script.Parent.EconomyService)
 local ProfileStore = require(script.Parent.Parent.Vendor.ProfileStore)
 local TelemetryService = require(script.Parent.TelemetryService)
 
@@ -40,8 +43,14 @@ local DataService = {
 	ProfileReleasing = Signal.new(),
 }
 
-local SAVE_REQUEST_DELAY_SECONDS = 2.0
+local SAVE_REQUEST_DELAY_SECONDS = EconomyBalance.SAVE_REQUEST_DEBOUNCE_SECONDS
 
+export type StarterGrantConfig = {
+	startingCash: number,
+	maxCash: number,
+}
+
+local starterGrantConfig: StarterGrantConfig? = nil
 local store: any = nil
 local sessions: { [Player]: LoadedSession } = {}
 local saveScheduled: { [Player]: boolean } = {}
@@ -125,7 +134,56 @@ function DataService:OnPlayerAdded(player: Player)
 		end
 	end)
 
+	-- Q2: one-time non-earned top-up BEFORE the first ProfileLoaded snapshot so the
+	-- client never sees $0 followed by a correction. Runs only when explicitly
+	-- configured (production leaves this nil until Studio/DataStore acceptance).
+	local grantConfig = starterGrantConfig
+	if grantConfig ~= nil and session.data.progression.completedMilestones.starter_grant == nil then
+		local granted = DataService.mutate(player, function(draft: ProfileSchema.PlayerProfileData)
+			local ok, grantErr = EconomyService.claimStarterGrant(
+				draft,
+				grantConfig.startingCash,
+				grantConfig.maxCash
+			)
+			if not ok then
+				error(grantErr)
+			end
+		end)
+		if granted.ok then
+			TelemetryService.increment("starterGrants")
+			DataService.requestSave(player)
+		else
+			warn(
+				string.format(
+					"[DataService] Starter grant failed for UserId %d: %s",
+					player.UserId,
+					tostring(granted.err)
+				)
+			)
+		end
+	end
+
 	DataService.ProfileLoaded:Fire(player, ProfileSchema.toClientSnapshot(session.data))
+end
+
+function DataService.configureStarterGrant(config: StarterGrantConfig?)
+	if config == nil then
+		starterGrantConfig = nil
+		return true
+	end
+	if
+		not EconomyRules.isWholeAmount(config.startingCash)
+		or not EconomyRules.isWholeAmount(config.maxCash)
+		or config.maxCash < 1
+		or config.startingCash > config.maxCash
+	then
+		return false
+	end
+	starterGrantConfig = table.freeze({
+		startingCash = config.startingCash,
+		maxCash = config.maxCash,
+	})
+	return true
 end
 
 function DataService:OnPlayerRemoving(player: Player)

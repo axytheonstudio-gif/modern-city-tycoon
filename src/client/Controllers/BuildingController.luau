@@ -14,9 +14,11 @@ local BuildingModels = require(Shared.Buildings.BuildingModels)
 local Catalog = require(Shared.Buildings.BlueprintCatalog)
 local CityWorldConfig = require(Shared.World.CityWorldConfig)
 local ClientNet = require(script.Parent.Parent.Net.ClientNet)
+local ClientProfileStore = require(script.Parent.Parent.Core.ClientProfileStore)
 local Grid = require(Shared.Vendor.Paddock.Grid)
 local MovePlan = require(Shared.Buildings.MovePlan)
 local PlacementPlan = require(Shared.Buildings.PlacementPlan)
+local ProgressionRules = require(Shared.Economy.ProgressionRules)
 
 local BuildingController = { Name = "BuildingController", Priority = 40 }
 local state: any = nil
@@ -44,12 +46,45 @@ local function message(text: string)
 	end
 end
 
+local function syncHudEconomy()
+	if hud == nil then
+		return
+	end
+	local econ = if state ~= nil then state.economy else nil
+	if type(econ) ~= "table" or econ.enabled ~= true then
+		hud:setEconomy(nil)
+		return
+	end
+	local level = ClientProfileStore.level()
+	hud:setEconomy({
+		enabled = true,
+		cash = ClientProfileStore.cash(),
+		cityIncomePerMinute = econ.cityIncomePerMinute,
+		maxCityIncome = econ.maxCityIncome,
+		level = level,
+		xp = ClientProfileStore.xp(),
+		xpRequired = ProgressionRules.xpRequiredForLevel(level),
+	})
+end
+
 local function setState(value: any)
 	state = value
 	previewKey = nil
 	if hud ~= nil then
 		hud:setState(value)
+		syncHudEconomy()
 	end
+end
+
+function BuildingController.domainErrorMessage(err: any): string
+	if err == "insufficient_funds" then
+		return "Not enough cash for this purchase."
+	elseif err == "cash_limit_exceeded" then
+		return "Your vault is at its cash limit. Spend cash before earning or claiming more."
+	elseif err == "economy_unavailable" then
+		return "City economy is not enabled on this server yet."
+	end
+	return tostring(err)
 end
 
 local function isCount(value: any): boolean
@@ -128,17 +163,24 @@ end
 
 -- Returns the domain payload, the error and the server-reported history. History is
 -- carried on the domain envelope, not inside `value`, so it must be read here.
-local function readDomain(response: any): (any?, string?, any)
+local function readDomain(response: any): (any?, string?, any, any)
 	if not response.ok then
-		return nil, tostring(response.err), nil
+		return nil, tostring(response.err), nil, nil
 	end
 	local domain = response.value
 	if type(domain) ~= "table" or not domain.ok then
 		return nil,
 			if type(domain) == "table" then tostring(domain.err) else "invalid_response",
+			nil,
 			nil
 	end
-	return domain.value, nil, domain.history
+	return domain.value, nil, domain.history, domain.cityIncomePerMinute
+end
+
+local function applyCommittedRate(rate: any)
+	if state ~= nil and type(state.economy) == "table" and type(rate) == "number" then
+		state.economy.cityIncomePerMinute = rate
+	end
 end
 
 local function recoveryMessage(err: string?): string
@@ -171,7 +213,11 @@ local function refresh(announce: boolean?)
 		end
 		setState(value)
 		if announce then
-			message("Select a blueprint. Building costs are disabled in this prototype.")
+			if type(value.economy) == "table" and value.economy.enabled == true then
+				message("Select a blueprint. Purchases use your city cash.")
+			else
+				message("Select a blueprint. Building costs are disabled in this prototype.")
+			end
 		end
 	end)
 end
@@ -203,12 +249,13 @@ local function confirm()
 		if moving ~= nil then
 			local response = ClientNet.invokeServer("MoveBuilding", moving, x, z, r)
 			busy = false
-			local value, err, movedHistory = readDomain(response)
+			local value, err, movedHistory, movedRate = readDomain(response)
 			if value == nil then
-				message("Move rejected: " .. tostring(err))
+				message("Move rejected: " .. BuildingController.domainErrorMessage(err))
 				refresh()
 				return
 			end
+			applyCommittedRate(movedRate)
 			if state ~= nil then
 				for index, piece in state.cityLayout.pieces do
 					if piece.uid == moving then
@@ -223,15 +270,16 @@ local function confirm()
 			message("Building moved.")
 			return
 		end
-		local value, err, placedHistory =
+		local value, err, placedHistory, placedRate =
 			readDomain(ClientNet.invokeServer("PlaceBuilding", id, x, z, r))
 		busy = false
 		if value == nil then
-			message("Placement rejected: " .. tostring(err))
+			message("Placement rejected: " .. BuildingController.domainErrorMessage(err))
 			-- The server is authoritative. Re-read rather than trusting a stale preview.
 			refresh()
 			return
 		end
+		applyCommittedRate(placedRate)
 		if state ~= nil then
 			table.insert(state.cityLayout.pieces, value)
 			state.cityLayout.nextUid = value.uid + 1
@@ -250,7 +298,13 @@ local function remove(uid: number)
 	if pendingRemoval ~= uid or os.clock() > removalDeadline then
 		pendingRemoval = uid
 		removalDeadline = os.clock() + 5
-		message("Tap REMOVE again within 5 seconds to confirm. No refund is configured.")
+		if state ~= nil and type(state.economy) == "table" and state.economy.enabled == true then
+			message(
+				"Tap REMOVE again within 5 seconds to confirm. Demolition refunds 50% (rounded down)."
+			)
+		else
+			message("Tap REMOVE again within 5 seconds to confirm. No refund is configured.")
+		end
 		return
 	end
 	pendingRemoval = nil
@@ -260,11 +314,12 @@ local function remove(uid: number)
 		busy = false
 		if not response.ok or type(response.value) ~= "table" or not response.value.ok then
 			local err = if not response.ok then response.err else response.value.err
-			message("Removal rejected: " .. tostring(err))
+			message("Removal rejected: " .. BuildingController.domainErrorMessage(err))
 			refresh()
 			return
 		end
 		local removedHistory = response.value.history
+		applyCommittedRate(response.value.cityIncomePerMinute)
 		if state ~= nil then
 			for i, piece in state.cityLayout.pieces do
 				if piece.uid == uid then
@@ -275,7 +330,11 @@ local function remove(uid: number)
 			setState(state)
 		end
 		applyHistory(removedHistory)
-		message("Building removed. No refund is configured.")
+		if state ~= nil and type(state.economy) == "table" and state.economy.enabled == true then
+			message("Building removed. Demolition refund credited to your vault.")
+		else
+			message("Building removed. No refund is configured.")
+		end
 	end)
 end
 
@@ -285,7 +344,7 @@ local function beginMove(uid: number)
 	if busy or state == nil then
 		return
 	end
-	local info = BuildingInfo.find(state.cityLayout.pieces, uid)
+	local info = BuildingInfo.find(state.cityLayout.pieces, uid, state.economy)
 	if info == nil then
 		message("That building is unavailable.")
 		return
@@ -309,7 +368,7 @@ local function inspect(uid: number)
 	if state == nil then
 		return
 	end
-	local info = BuildingInfo.find(state.cityLayout.pieces, uid)
+	local info = BuildingInfo.find(state.cityLayout.pieces, uid, state.economy)
 	if info == nil then
 		message("That building is unavailable.")
 		return
@@ -383,9 +442,9 @@ local function historyAction(endpoint: string, label: string, field: string)
 		local response = ClientNet.invokeServer(endpoint, sequence)
 		busy = false
 		historyBusy = false
-		local value, err, history = readDomain(response)
+		local value, err, history, historyRate = readDomain(response)
 		if value == nil then
-			message(label .. " rejected: " .. tostring(err))
+			message(label .. " rejected: " .. BuildingController.domainErrorMessage(err))
 			refresh()
 			return
 		end
@@ -393,6 +452,7 @@ local function historyAction(endpoint: string, label: string, field: string)
 		local kind = if type(value) == "table" and type(value.kind) == "string"
 			then value.kind
 			else "action"
+		applyCommittedRate(historyRate)
 		applyHistory(history)
 		message(string.format("%s applied to the last %s.", label, kind))
 		refresh()
@@ -593,6 +653,10 @@ function BuildingController:Start()
 		end,
 		onCancel = requestCancel,
 	})
+	ClientProfileStore.subscribe(function()
+		syncHudEconomy()
+	end)
+	syncHudEconomy()
 	local lastWidth, lastHeight = 0, 0
 	RunService.RenderStepped:Connect(function()
 		local camera = Workspace.CurrentCamera

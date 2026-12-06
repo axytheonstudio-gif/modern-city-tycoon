@@ -338,6 +338,7 @@ return function(dm, describe, expect)
 			},
 		}
 
+		local nextFixtureUserId = 8000
 		local function makeEconomicFixture(startingCash, policyOverride, wrapRenderer)
 			local worldHolder = dm.Instance.new("Folder", dm.workspace)
 			local plots = PlotService.createManager({
@@ -373,7 +374,10 @@ return function(dm, describe, expect)
 					saveCalls += 1
 				end,
 			})
-			local mayor = dm.createMockPlayer(8000 + math.random(1, 500), "EconMayor")
+			local mayor = (function()
+				nextFixtureUserId += 1
+				return dm.createMockPlayer(nextFixtureUserId, "EconMayor")
+			end)()
 			DataService:OnPlayerAdded(mayor)
 			DataService.mutate(mayor, function(draft)
 				draft.wallet.cash = startingCash

@@ -6,10 +6,12 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local BuildHistory = require(Shared.Buildings.BuildHistory)
 local Catalog = require(Shared.Buildings.BlueprintCatalog)
+local EconomyBalance = require(Shared.Economy.EconomyBalance)
 local EconomyRules = require(Shared.Economy.EconomyRules)
 local EconomyService = require(script.Parent.EconomyService)
 local MovePlan = require(Shared.Buildings.MovePlan)
 local PlacementPlan = require(Shared.Buildings.PlacementPlan)
+local ProgressionService = require(script.Parent.ProgressionService)
 
 export type PreparedModel = {
 	attach: (self: any) -> (),
@@ -34,6 +36,10 @@ export type Options = {
 	-- Non-yielding post-commit save hook (DataService.requestSave compatible).
 	-- Invoked ONLY after `data.mutate` commits a non-zero wallet delta.
 	requestSave: ((player: Player) -> any)?,
+	-- D5 income presentation & milestone inputs (used only when policy is active).
+	incomeOverrides: { [string]: number }?,
+	categoryMultipliers: { [string]: number }?,
+	maxCityIncome: number?,
 	clock: (() -> number)?, -- Monotonic clock, injectable for deterministic tests.
 	-- Optional server-lifetime diagnostics (TelemetryService.increment compatible).
 	onDiagnostic: ((event: string) -> ())?,
@@ -86,6 +92,9 @@ function BuildingTransactions.create(options: Options): any
 	local onDiagnostic = options.onDiagnostic
 	local onPlotQuarantined = options.onPlotQuarantined
 	local requestSave = options.requestSave
+	local incomeOverrides = options.incomeOverrides
+	local categoryMultipliers = options.categoryMultipliers
+	local maxCityIncome = options.maxCityIncome or EconomyBalance.MAX_CITY_INCOME
 
 	-- Validate and defensively freeze the injected policy once at coordinator creation
 	-- so caller-side table mutations can never alter prices/caps mid-session.
@@ -125,6 +134,28 @@ function BuildingTransactions.create(options: Options): any
 				onDiagnostic("profileSaveFailures")
 			end
 		end
+	end
+
+	-- Evaluated INSIDE `data.mutate` after layout changes while economy is active,
+	-- so layout + wallet + grant-once milestones/level unlocks commit atomically.
+	local function reconcileEconomyProgression(draft: any): number?
+		if activePolicy == nil then
+			return nil
+		end
+		local rate, rateErr = EconomyRules.cityIncomePerMinute(
+			draft.cityLayout.pieces,
+			incomeOverrides,
+			categoryMultipliers,
+			maxCityIncome
+		)
+		if rate == nil then
+			error(rateErr or "invalid_layout")
+		end
+		local ok, msErr = ProgressionService.reconcileMilestones(draft, rate)
+		if not ok then
+			error(msErr)
+		end
+		return rate
 	end
 
 	local function walletFromResult(result: any): any
@@ -479,6 +510,22 @@ function BuildingTransactions.create(options: Options): any
 				cityLayout = snapshot.cityLayout,
 				unlockedBlueprints = snapshot.progression.unlockedBlueprints,
 				wallet = snapshot.wallet,
+				economy = if activePolicy ~= nil
+					then {
+						enabled = true,
+						cityIncomePerMinute = (EconomyRules.cityIncomePerMinute(
+							snapshot.cityLayout.pieces,
+							incomeOverrides,
+							categoryMultipliers,
+							maxCityIncome
+						)) or 0,
+						maxCityIncome = maxCityIncome,
+						maxCash = activePolicy.maxCash,
+						refundRatio = activePolicy.refundRatio,
+						prices = activePolicy.priceOverrides,
+						incomes = incomeOverrides,
+					}
+					else nil,
 				-- Server-owned history state. The client renders these counts and
 				-- echoes `sequence` back, but never decides what an undo targets.
 				history = BuildHistory.describe(session.history),
@@ -519,15 +566,19 @@ function BuildingTransactions.create(options: Options): any
 			-- Early affordability check BEFORE staging any model or opening a mutation.
 			-- Re-verified authoritatively against the fresh draft inside `mutate`.
 			local wallet = snapshot.wallet
-			if
-				placePrice > 0
-				and (
+			if placePrice > 0 then
+				if
 					type(wallet) ~= "table"
 					or type(wallet.cash) ~= "number"
 					or wallet.cash < placePrice
-				)
-			then
-				return { ok = false, err = "insufficient_funds" }
+				then
+					return { ok = false, err = "insufficient_funds" }
+				end
+				-- Friday #1: refuse early (before staging/mutate) if the post-debit
+				-- balance would still exceed maxCash.
+				if wallet.cash - placePrice > activePolicy.maxCash then
+					return { ok = false, err = "cash_limit_exceeded" }
+				end
 			end
 		elseif options.economyEnabled or definition.cost ~= nil then
 			return { ok = false, err = "economy_unavailable" }
@@ -544,6 +595,7 @@ function BuildingTransactions.create(options: Options): any
 			return { ok = false, err = "render_failed" }
 		end
 		local domainErr: string? = nil
+		local committedRate: number? = nil
 		local callOk, result = pcall(function()
 			return data.mutate(player, function(draft: any)
 				if sessions[player] ~= session or not owns(player, session.plotId) then
@@ -569,6 +621,7 @@ function BuildingTransactions.create(options: Options): any
 				end
 				table.insert(draft.cityLayout.pieces, fresh)
 				draft.cityLayout.nextUid = fresh.uid + 1
+				committedRate = reconcileEconomyProgression(draft)
 				-- A failed attach must abort the profile commit, not silently succeed.
 				attachModelOrThrow(model)
 				if sessions[player] ~= session or not owns(player, session.plotId) then
@@ -614,6 +667,7 @@ function BuildingTransactions.create(options: Options): any
 			value = record,
 			cashDelta = placeDelta,
 			wallet = walletFromResult(result),
+			cityIncomePerMinute = committedRate,
 			history = BuildHistory.describe(session.history),
 		}
 	end
@@ -688,6 +742,7 @@ function BuildingTransactions.create(options: Options): any
 		busy[player] = true
 		local domainErr: string? = nil
 		local removed: any = nil
+		local committedRate: number? = nil
 		local callOk, result = pcall(function()
 			return data.mutate(player, function(draft: any)
 				if sessions[player] ~= session or not owns(player, session.plotId) then
@@ -727,6 +782,7 @@ function BuildingTransactions.create(options: Options): any
 							end
 						end
 						table.remove(draft.cityLayout.pieces, index)
+						committedRate = reconcileEconomyProgression(draft)
 						return
 					end
 				end
@@ -781,6 +837,7 @@ function BuildingTransactions.create(options: Options): any
 			ok = true,
 			cashDelta = removeDelta,
 			wallet = walletFromResult(result),
+			cityIncomePerMinute = committedRate,
 			history = BuildHistory.describe(session.history),
 		}
 	end
@@ -931,7 +988,7 @@ function BuildingTransactions.create(options: Options): any
 		player: Player,
 		session: Session,
 		operation: BuildHistory.Operation
-	): (boolean, string?, any)
+	): (boolean, string?, any, number?)
 		-- D2 Option A: history operations apply their recorded cashDelta verbatim.
 		-- Fail closed before staging if a cash-bearing entry has no active policy.
 		local delta = operation.cashDelta
@@ -1096,6 +1153,7 @@ function BuildingTransactions.create(options: Options): any
 
 		local domainErr: string? = nil
 		local committed: any = nil
+		local committedRate: number? = nil
 		local callOk, result = pcall(function()
 			return data.mutate(player, function(draft: any)
 				if sessions[player] ~= session or not owns(player, session.plotId) then
@@ -1115,14 +1173,18 @@ function BuildingTransactions.create(options: Options): any
 					end
 				end
 				if operation.kind == "remove" then
+					local removedPiece = false
 					for index, piece in draft.cityLayout.pieces do
 						if piece.uid == operation.uid then
 							table.remove(draft.cityLayout.pieces, index)
-							return
+							removedPiece = true
+							break
 						end
 					end
-					domainErr = "not_found"
-					error(domainErr)
+					if not removedPiece then
+						domainErr = "not_found"
+						error(domainErr)
+					end
 				elseif operation.kind == "place" then
 					local record = {
 						uid = operation.uid,
@@ -1174,6 +1236,7 @@ function BuildingTransactions.create(options: Options): any
 					end
 					committed = fresh
 				end
+				committedRate = reconcileEconomyProgression(draft)
 				if sessions[player] ~= session or not owns(player, session.plotId) then
 					domainErr = "ownership_changed"
 					error(domainErr)
@@ -1227,7 +1290,7 @@ function BuildingTransactions.create(options: Options): any
 				end
 			end
 		end
-		return true, nil, walletFromResult(result)
+		return true, nil, walletFromResult(result), committedRate
 	end
 
 	-- `expectedSequence` is the last sequence the client observed. A stale value is
@@ -1246,7 +1309,8 @@ function BuildingTransactions.create(options: Options): any
 		end
 		local inverseOp = BuildHistory.inverse(operation)
 		busy[player] = true
-		local ok, err, committedWallet = applyHistoryOperation(player, session, inverseOp)
+		local ok, err, committedWallet, committedRate =
+			applyHistoryOperation(player, session, inverseOp)
 		busy[player] = nil
 		if not ok then
 			return { ok = false, err = err }
@@ -1262,6 +1326,7 @@ function BuildingTransactions.create(options: Options): any
 			value = { kind = operation.kind, uid = operation.uid },
 			cashDelta = inverseOp.cashDelta,
 			wallet = committedWallet,
+			cityIncomePerMinute = committedRate,
 			history = BuildHistory.describe(session.history),
 		}
 	end
@@ -1280,7 +1345,8 @@ function BuildingTransactions.create(options: Options): any
 		end
 		busy[player] = true
 		-- Re-doing an operation means applying it again, not its inverse.
-		local ok, err, committedWallet = applyHistoryOperation(player, session, operation)
+		local ok, err, committedWallet, committedRate =
+			applyHistoryOperation(player, session, operation)
 		busy[player] = nil
 		if not ok then
 			return { ok = false, err = err }
@@ -1296,6 +1362,7 @@ function BuildingTransactions.create(options: Options): any
 			value = { kind = operation.kind, uid = operation.uid },
 			cashDelta = operation.cashDelta,
 			wallet = committedWallet,
+			cityIncomePerMinute = committedRate,
 			history = BuildHistory.describe(session.history),
 		}
 	end

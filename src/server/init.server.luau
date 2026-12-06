@@ -9,9 +9,12 @@
 ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local BuildingService = require(script.Services.BuildingService)
 local DataService = require(script.Services.DataService)
+local EconomyBalance = require(ReplicatedStorage:WaitForChild("Shared").Economy.EconomyBalance)
+local IncomeScheduler = require(script.Services.IncomeScheduler)
 local PlotService = require(script.Services.PlotService)
 local ServerNet = require(script.Net.ServerNet)
 local ServiceRegistry = require(script.Core.ServiceRegistry)
@@ -47,6 +50,15 @@ local registry = ServiceRegistry.create()
 registry:register(DataService)
 registry:register(PlotService)
 registry:register(BuildingService)
+registry:register(IncomeScheduler)
+
+-- Q2 starter grant stays unconfigured while production activation is false.
+if EconomyBalance.isActivated() then
+	assert(DataService.configureStarterGrant({
+		startingCash = EconomyBalance.STARTING_CASH,
+		maxCash = EconomyBalance.MAX_CASH,
+	}))
+end
 
 -- 4. Bind validated endpoints.
 ServerNet.onEvent("ClientReady", function(player: Player)

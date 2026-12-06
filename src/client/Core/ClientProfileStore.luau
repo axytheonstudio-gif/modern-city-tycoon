@@ -24,6 +24,7 @@ local lifetimeCashSource = Vide.source(0)
 local levelSource = Vide.source(1)
 local xpSource = Vide.source(0)
 local snapshotSource = Vide.source(nil :: ProfileSchema.ClientProfileSnapshot?)
+local listeners: { [() -> ()]: boolean } = {}
 
 local ClientProfileStore = {}
 
@@ -38,6 +39,9 @@ function ClientProfileStore.applySnapshot(candidate: any): boolean
 	levelSource(copy.progression.level)
 	xpSource(copy.progression.xp)
 	loadedSource(true)
+	for listener in listeners do
+		listener()
+	end
 	return true
 end
 
@@ -67,6 +71,20 @@ function ClientProfileStore.getSnapshot(): ProfileSchema.ClientProfileSnapshot?
 		return nil
 	end
 	return TableUtil.Copy(current, true)
+end
+
+function ClientProfileStore.xpTotal(): number
+	local current = snapshotSource()
+	return if current ~= nil then current.progression.xpTotal else 0
+end
+
+-- Lightweight notification after each accepted server snapshot (e.g. 5s income
+-- ticks) so HUD readouts refresh without polling or authority on the client.
+function ClientProfileStore.subscribe(listener: () -> ()): () -> ()
+	listeners[listener] = true
+	return function()
+		listeners[listener] = nil
+	end
 end
 
 function ClientProfileStore.reset()
