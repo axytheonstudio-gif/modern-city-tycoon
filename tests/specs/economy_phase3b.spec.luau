@@ -579,33 +579,33 @@ return function(dm, describe, expect)
 				expect.equal(stats.saves(), 0)
 				cleanup()
 
-				local m2, sched2, mayor2, stats2, cleanup2 = makeCityFixture()
-				sched2:step(30)
+				local m, sched, mayor, stats2, cleanup2 = makeCityFixture()
+				sched:step(30)
 				expect.equal(stats2.mutates(), 0, "empty plot (rate 0, carry 0) skips mutate")
-				expect.truthy(m2:place(mayor2, "corner_studio", 0, 0, 0).ok)
-				expect.truthy(m2:place(mayor2, "courtyard_home", 6, 0, 0).ok)
-				expect.truthy(m2:place(mayor2, "courtyard_home", 12, 0, 0).ok)
+				expect.truthy(m:place(mayor, "corner_studio", 0, 0, 0).ok)
+				expect.truthy(m:place(mayor, "courtyard_home", 6, 0, 0).ok)
+				expect.truthy(m:place(mayor, "courtyard_home", 12, 0, 0).ok)
 				local beforeMut = stats2.mutates()
 
-				sched2:step(4.9)
+				sched:step(4.9)
 				expect.equal(
 					stats2.mutates(),
 					beforeMut,
 					"sub-tick dt accumulates without mutating"
 				)
-				sched2:step(0.1)
-				local snap1 = DataService.getSnapshot(mayor2)
+				sched:step(0.1)
+				local snap1 = DataService.getSnapshot(mayor)
 				expect.equal(snap1.wallet.cash, 104, "t=5s: floor(49/12) = 4")
 				expect.equal(stats2.saves(), 0, "no passive save before 60s cadence")
 
 				-- 13.2s hitch: 2 missed ticks caught up + 3.2s remainder retained.
-				sched2:step(13.2)
-				local snap2 = DataService.getSnapshot(mayor2)
+				sched:step(13.2)
+				local snap2 = DataService.getSnapshot(mayor)
 				expect.equal(snap2.wallet.cash, 112, "t=18.2s: 3 ticks paid $12 total ($4 + $8)")
 				expect.equal(snap2.wallet.lifetimeCashEarned, 12)
-				sched2:step(41.8)
+				sched:step(41.8)
 				-- Total simulated online time = 60.0s -> exactly $49 earned, 1 passive save.
-				local snap3 = DataService.getSnapshot(mayor2)
+				local snap3 = DataService.getSnapshot(mayor)
 				expect.equal(
 					snap3.wallet.lifetimeCashEarned,
 					49,
@@ -613,7 +613,7 @@ return function(dm, describe, expect)
 				)
 				expect.equal(snap3.wallet.cash, 149)
 				expect.equal(stats2.saves(), 1, "passive save requested at 60s cadence")
-				cleanup2()
+				cleanup()
 			end
 		)
 
@@ -1117,4 +1117,322 @@ return function(dm, describe, expect)
 			)
 		end
 	)
+	describe("Friday final review P1/P2: mutation retry & partial-interval semantics", function(it)
+		DataService:Init()
+		DataService:Start()
+
+		local nextP1UserId = 9500
+		local function makeRetryFixture()
+			local Balance = dm.requireModule(Shared.Economy.EconomyBalance)
+			local IncomeScheduler = dm.requireModule(Server.Services.IncomeScheduler)
+			local worldHolder = dm.Instance.new("Folder", dm.workspace)
+			local plots = PlotService.createManager({
+				dataService = DataService,
+				worldParent = worldHolder,
+				buildWorld = true,
+			})
+			local manager = BuildingTransactions.create({
+				dataService = DataService,
+				plotManager = plots,
+				renderer = BuildingRenderer.create(plots.world.plotRefs),
+				economyEnabled = true,
+				economy = Balance.createPolicy(),
+				incomeOverrides = Balance.INCOME_PER_MINUTE,
+				categoryMultipliers = Balance.CATEGORY_MULTIPLIERS,
+				maxCityIncome = Balance.MAX_CITY_INCOME,
+			})
+			local realMutate = DataService.mutate
+			local control = {
+				failuresByUserId = {},
+				mode = "reject",
+				mutateCalls = 0,
+				saveCalls = 0,
+				diagnostics = {},
+			}
+			local trackedData = {
+				isLoaded = DataService.isLoaded,
+				getSnapshot = DataService.getSnapshot,
+				mutate = function(player, mutator)
+					control.mutateCalls += 1
+					local remaining = control.failuresByUserId[player.UserId] or 0
+					if remaining > 0 then
+						control.failuresByUserId[player.UserId] = remaining - 1
+						if control.mode == "throw" then
+							error("injected_income_mutate_throw")
+						end
+						return { ok = false, err = "mutation_failed" }
+					end
+					return realMutate(player, mutator)
+				end,
+			}
+			local scheduler = IncomeScheduler.create({
+				dataService = trackedData,
+				enabled = true,
+				policy = Balance.createPolicy(),
+				incomeOverrides = Balance.INCOME_PER_MINUTE,
+				categoryMultipliers = Balance.CATEGORY_MULTIPLIERS,
+				maxCityIncome = Balance.MAX_CITY_INCOME,
+				requestSave = function()
+					control.saveCalls += 1
+				end,
+				onDiagnostic = function(key)
+					control.diagnostics[key] = (control.diagnostics[key] or 0) + 1
+				end,
+			})
+			local players = {}
+			local function addPlayer()
+				nextP1UserId += 1
+				local mayor = dm.createMockPlayer(nextP1UserId, "RetryMayor" .. nextP1UserId)
+				DataService:OnPlayerAdded(mayor)
+				DataService.mutate(mayor, function(draft)
+					draft.wallet.cash = 1000
+				end)
+				plots:onPlayerAdded(mayor)
+				local started = manager:start(mayor)
+				expect.truthy(started.ok, tostring(started.err))
+				scheduler:onPlayerAdded(mayor)
+				table.insert(players, mayor)
+				return mayor
+			end
+			local function readEconomy(mayor)
+				local out = nil
+				local res = DataService.mutate(mayor, function(draft)
+					out = {
+						fractionalCarry = draft.economy.fractionalCarry,
+						xpDollarCarry = draft.economy.xpDollarCarry,
+					}
+				end)
+				expect.truthy(res.ok)
+				return out
+			end
+			local function cleanup()
+				for _, mayor in players do
+					scheduler:stop(mayor)
+					manager:stop(mayor)
+					DataService:OnPlayerRemoving(mayor)
+					mayor:Destroy()
+				end
+				plots:shutdown()
+				worldHolder:Destroy()
+			end
+			return manager, scheduler, addPlayer, control, readEconomy, cleanup
+		end
+
+		it(
+			"P1: rejected income mutation preserves pending ticks and retries with zero income loss",
+			function()
+				local m, sched, addPlayer, control, readEconomy, cleanup = makeRetryFixture()
+				local mayor = addPlayer()
+				expect.truthy(m:place(mayor, "corner_studio", 0, 0, 0).ok) -- $1000 - $400 = $600, $25/min
+				control.failuresByUserId[mayor.UserId] = 2
+
+				sched:step(5)
+				local s1 = DataService.getSnapshot(mayor)
+				expect.equal(s1.wallet.cash, 600)
+				expect.equal(s1.wallet.lifetimeCashEarned, 0)
+				expect.equal(control.diagnostics.incomePayouts, nil)
+
+				-- 1s retry cooldown suppresses per-frame retry storms while ticks stay pending.
+				local callsAfterFirst = control.mutateCalls
+				sched:step(0.5)
+				expect.equal(
+					control.mutateCalls,
+					callsAfterFirst,
+					"cooldown suppresses hot-loop retry"
+				)
+				sched:step(0.5) -- t=6s: cooldown elapsed -> retry #2 fails
+				expect.equal(control.mutateCalls, callsAfterFirst + 1)
+				expect.equal(DataService.getSnapshot(mayor).wallet.lifetimeCashEarned, 0)
+				expect.equal(control.diagnostics.incomeMutationFailures, 2)
+
+				-- t=9s: retry #3 commits the 1 matured tick (accumulated 9 -> 4s remainder).
+				sched:step(3)
+				local s2 = DataService.getSnapshot(mayor)
+				expect.equal(s2.wallet.lifetimeCashEarned, 2, "first pending Studio tick pays $2")
+				expect.equal(s2.wallet.cash, 602)
+				expect.equal(readEconomy(mayor).fractionalCarry, 1)
+
+				-- t=10s: remainder 4s + 1s = second tick commits -> $2 more, carry 2.
+				sched:step(1)
+				expect.equal(DataService.getSnapshot(mayor).wallet.lifetimeCashEarned, 4)
+				expect.equal(DataService.getSnapshot(mayor).wallet.cash, 604)
+				expect.equal(readEconomy(mayor).fractionalCarry, 2)
+
+				-- 10 more ticks = 12 committed ticks total -> exactly $25 earned, carry 0.
+				for _ = 1, 10 do
+					sched:step(5)
+				end
+				local s3 = DataService.getSnapshot(mayor)
+				expect.equal(
+					s3.wallet.lifetimeCashEarned,
+					25,
+					"zero income lost across failed mutations"
+				)
+				expect.equal(s3.wallet.cash, 625)
+				expect.equal(readEconomy(mayor).fractionalCarry, 0)
+				expect.equal(control.saveCalls, 1, "one coalesced passive save after 60s+")
+				cleanup()
+			end
+		)
+
+		it(
+			"P1: thrown mutate error is isolated per player, never wedges the loop, and retries intact",
+			function()
+				local m, sched, addPlayer, control, _readEconomy, cleanup = makeRetryFixture()
+				control.mode = "throw"
+				local mayorA = addPlayer() -- lower UserId: processed first
+				local mayorB = addPlayer()
+				expect.truthy(m:place(mayorA, "corner_studio", 0, 0, 0).ok)
+				expect.truthy(m:place(mayorB, "corner_studio", 0, 0, 0).ok)
+				control.failuresByUserId[mayorA.UserId] = 1
+
+				local stepOk, stepErr = pcall(function()
+					sched:step(5)
+				end)
+				expect.truthy(stepOk, tostring(stepErr))
+				expect.equal(
+					DataService.getSnapshot(mayorA).wallet.lifetimeCashEarned,
+					0,
+					"throwing player's mutation did not commit"
+				)
+				expect.equal(
+					DataService.getSnapshot(mayorB).wallet.lifetimeCashEarned,
+					2,
+					"other players in the same frame still accrue ($2)"
+				)
+
+				sched:step(5)
+				expect.equal(
+					DataService.getSnapshot(mayorA).wallet.lifetimeCashEarned,
+					4,
+					"scheduler not wedged: A catches up both pending ticks ($4)"
+				)
+				expect.equal(DataService.getSnapshot(mayorB).wallet.lifetimeCashEarned, 4)
+				cleanup()
+			end
+		)
+
+		it(
+			"P2: mid-interval placement uses whole-tick boundary rate without phase reset or idle banking",
+			function()
+				local m, sched, addPlayer, control, readEconomy, cleanup = makeRetryFixture()
+				local mayor = addPlayer()
+
+				-- Idle empty-plot time is never banked toward a later placement.
+				sched:step(30)
+				sched:step(2) -- partial interval: accumulated = 2s on empty plot
+				local xpBefore = DataService.getSnapshot(mayor).progression.xpTotal
+				local p1 = m:place(mayor, "corner_studio", 0, 0, 0)
+				expect.truthy(p1.ok)
+				expect.equal(readEconomy(mayor).fractionalCarry, 0, "placement never writes carry")
+				expect.equal(
+					DataService.getSnapshot(mayor).progression.xpTotal - xpBefore,
+					50,
+					"only first_building + first_studio milestones (+50), 0 placement XP"
+				)
+
+				sched:step(2) -- t=4s: still below 5s boundary -> no payout
+				expect.equal(DataService.getSnapshot(mayor).wallet.lifetimeCashEarned, 0)
+				local p2 = m:place(mayor, "corner_studio", 6, 0, 0) -- $50/min at t=4s
+				expect.truthy(p2.ok)
+
+				sched:step(1) -- t=5s boundary: whole tick settles at committed boundary rate $50/min
+				local s5 = DataService.getSnapshot(mayor)
+				expect.equal(s5.wallet.lifetimeCashEarned, 4, "floor(50/12) = $4 at boundary rate")
+				expect.equal(readEconomy(mayor).fractionalCarry, 2)
+				expect.equal(control.mutateCalls, 1, "no mutate before the first 5s boundary")
+
+				sched:step(5) -- t=10s: carry 2 + 50 = 52 -> $4, carry 4
+				expect.equal(DataService.getSnapshot(mayor).wallet.lifetimeCashEarned, 8)
+				expect.equal(readEconomy(mayor).fractionalCarry, 4)
+				cleanup()
+			end
+		)
+
+		it(
+			"P2: mid-interval removal uses boundary rate, retains prior twelfths at $0/min & pays on resume",
+			function()
+				local m, sched, addPlayer, control, readEconomy, cleanup = makeRetryFixture()
+				local mayor = addPlayer()
+				local p1 = m:place(mayor, "corner_studio", 0, 0, 0)
+				local p2 = m:place(mayor, "corner_studio", 6, 0, 0)
+				expect.truthy(p1.ok and p2.ok) -- $200 cash left, $50/min
+
+				sched:step(5) -- t=5: $4 earned, carry = 2
+				expect.equal(DataService.getSnapshot(mayor).wallet.lifetimeCashEarned, 4)
+				expect.equal(readEconomy(mayor).fractionalCarry, 2)
+
+				sched:step(3) -- t=8: partial interval
+				local xpBeforeRemove = DataService.getSnapshot(mayor).progression.xpTotal
+				expect.truthy(m:remove(mayor, p2.value.uid).ok) -- +$200 refund -> $400 cash, $25/min
+				local afterRemove1 = DataService.getSnapshot(mayor)
+				expect.equal(afterRemove1.wallet.cash, 404)
+				expect.equal(
+					afterRemove1.wallet.lifetimeCashEarned,
+					4,
+					"refund is not earned income"
+				)
+				expect.equal(
+					afterRemove1.progression.xpTotal,
+					xpBeforeRemove,
+					"removal grants 0 XP"
+				)
+				expect.equal(readEconomy(mayor).fractionalCarry, 2, "removal never clears carry")
+
+				sched:step(2) -- t=10 boundary: settles at NEW $25/min rate (carry 2 + 25 = 27 -> $2, carry 3)
+				expect.equal(DataService.getSnapshot(mayor).wallet.lifetimeCashEarned, 6)
+				expect.equal(readEconomy(mayor).fractionalCarry, 3)
+
+				sched:step(2) -- t=12: partial interval, remove last Studio -> $0/min
+				expect.truthy(m:remove(mayor, p1.value.uid).ok)
+				local mutBeforeIdle = control.mutateCalls
+				sched:step(30) -- t=42: zero-income ticks consumed with NO mutate, carry 3 preserved
+				expect.equal(control.mutateCalls, mutBeforeIdle, "zero-income plot skips mutate")
+				expect.equal(DataService.getSnapshot(mayor).wallet.lifetimeCashEarned, 6)
+				expect.equal(
+					readEconomy(mayor).fractionalCarry,
+					3,
+					"prior twelfths survive $0/min idle"
+				)
+
+				-- Re-place a Home ($12/min) at t=42: prior carry 3 + 12 = 15 -> $1, carry 3.
+				expect.truthy(m:place(mayor, "courtyard_home", 0, 6, 0).ok)
+				sched:step(5)
+				expect.equal(
+					DataService.getSnapshot(mayor).wallet.lifetimeCashEarned,
+					7,
+					"retained 3/12 dollar pays out once positive income resumes"
+				)
+				expect.equal(readEconomy(mayor).fractionalCarry, 3)
+				cleanup()
+			end
+		)
+
+		it(
+			"P1xP2: pending failed ticks settle at committed retry rate & failure counter is whitelisted",
+			function()
+				local Telemetry = dm.requireModule(Server.Services.TelemetryService)
+				local beforeCount = Telemetry.getSnapshot().incomeMutationFailures
+				expect.truthy(beforeCount ~= nil, "incomeMutationFailures must be whitelisted")
+				Telemetry.increment("incomeMutationFailures")
+				expect.equal(Telemetry.getSnapshot().incomeMutationFailures, beforeCount + 1)
+
+				local m, sched, addPlayer, control, readEconomy, cleanup = makeRetryFixture()
+				local mayor = addPlayer()
+				expect.truthy(m:place(mayor, "corner_studio", 0, 0, 0).ok)
+				control.failuresByUserId[mayor.UserId] = 1
+				sched:step(5) -- t=5: 1 tick rejected (cooldown 1s)
+				sched:step(0.5) -- t=5.5: still in cooldown, no retry
+				expect.truthy(m:place(mayor, "corner_studio", 6, 0, 0).ok) -- now $50/min mid-retry
+				sched:step(4.5) -- t=10: 2 pending ticks settle at committed $50/min -> floor(100/12) = $8
+				local snap = DataService.getSnapshot(mayor)
+				expect.equal(snap.wallet.lifetimeCashEarned, 8)
+				expect.equal(snap.wallet.cash, 200 + 8)
+				expect.equal(readEconomy(mayor).fractionalCarry, 4)
+				expect.equal(control.diagnostics.incomeMutationFailures, 1)
+				expect.equal(control.diagnostics.incomePayouts, 1)
+				cleanup()
+			end
+		)
+	end)
 end

@@ -2,10 +2,12 @@
 --[[
 	EconomyRules.luau — Pure, stateless economic arithmetic & policy validation.
 
-	APPROVAL BOUNDARY (Owner rulings 2026-12-05):
-	- D1 (transaction design) and D2 Option A (mirrored cashDelta) are APPROVED.
-	- D3–D10 and all numeric tuning values remain UNAPPROVED: production passes no
-	  TransactionPolicy, so every economic path fails closed (`economy_unavailable`).
+	APPROVAL & ACTIVATION BOUNDARY (Owner rulings 2026-12-05, post-Friday review):
+	- D1–D10 and Q1–Q3 are APPROVED (D3–D10 provisionally; see EconomyBalance and
+	  docs/PHASE_3B_COMPLETION_REPORT.md).
+	- Production economy remains GATED OFF (`EconomyBalance.PRODUCTION_ACTIVATED =
+	  false`): `BuildingService` injects no TransactionPolicy until Studio + live
+	  DataStore acceptance, so live economic paths fail closed (`economy_unavailable`).
 	- Pure table math over Catalog definitions only: NO Instances, NO mutable state.
 ]]
 

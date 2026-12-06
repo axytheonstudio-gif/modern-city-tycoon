@@ -37,6 +37,7 @@ local COUNTER_ORDER: { string } = {
 	"incomePayouts",
 	"incomeVaultFullSkips",
 	"incomeInvalidLayoutSkips",
+	"incomeMutationFailures",
 	"buildingQuarantines",
 	"buildingRestoreFailures",
 	"netAccepted",
