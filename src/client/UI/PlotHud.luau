@@ -25,15 +25,8 @@ export type NotificationState = {
 	visible: boolean,
 }
 
-export type ArrivalViewState = {
-	state: PlotTypes.PlotArrivalState,
-	position: number?,
-	count: number,
-}
-
 export type HudModel = {
 	assignedPlotId: () -> string?,
-	arrival: (() -> ArrivalViewState)?,
 	plots: () -> { PlotTypes.PlotStateRecord },
 	directoryOpen: () -> boolean,
 	notification: () -> NotificationState,
@@ -83,14 +76,6 @@ end
 local PlotHud = {}
 
 function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
-	local readArrival: () -> ArrivalViewState = model.arrival
-		or function(): ArrivalViewState
-			return {
-				state = if model.assignedPlotId() ~= nil then "ASSIGNED" else "LOADING",
-				position = nil,
-				count = 0,
-			}
-		end
 	return Vide.mount(function()
 		local screenGui = el("ScreenGui", {
 			Name = "MCT_PlotHud",
@@ -192,9 +177,6 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 			Text = function()
 				local myRec = findPlotRecord(model.plots(), model.assignedPlotId())
 				if myRec == nil then
-					if readArrival().state == "WAITING_FOR_PLOT" then
-						return "City Plot Queue"
-					end
 					return "No Plot Assigned"
 				end
 				return myRec.label
@@ -211,9 +193,6 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 			BackgroundColor3 = function()
 				local myRec = findPlotRecord(model.plots(), model.assignedPlotId())
 				if myRec == nil then
-					if readArrival().state == "WAITING_FOR_PLOT" then
-						return Theme.Palette.AccentGold
-					end
 					return COLOR_MUTED_BTN
 				end
 				return colorForAccessMode(myRec.accessMode)
@@ -235,12 +214,6 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 			Text = function()
 				local myRec = findPlotRecord(model.plots(), model.assignedPlotId())
 				if myRec == nil then
-					local state = readArrival().state
-					if state == "WAITING_FOR_PLOT" then
-						return "WAITING"
-					elseif state == "PROFILE_UNAVAILABLE" then
-						return "SAVE OFFLINE"
-					end
 					return "UNASSIGNED"
 				end
 				return formatAccessMode(myRec.accessMode)
@@ -261,14 +234,6 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 			Text = function()
 				local myRec = findPlotRecord(model.plots(), model.assignedPlotId())
 				if myRec == nil or myRec.ownerName == nil then
-					if readArrival().state == "WAITING_FOR_PLOT" then
-						local pos = readArrival().position
-						local total = readArrival().count
-						if pos ~= nil and total > 0 then
-							return string.format("Queue position #%d of %d", pos, total)
-						end
-						return "Queued for next available plot"
-					end
 					return "Owner: Waiting for server..."
 				end
 				return "Owner: " .. myRec.ownerName
@@ -287,29 +252,6 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextColor3 = Theme.Palette.TextPrimary,
 			Text = "VISITING PERMISSION",
-			Visible = function()
-				return findPlotRecord(model.plots(), model.assignedPlotId()) ~= nil
-			end,
-			Parent = statusCard,
-		})
-
-		-- Non-blocking degraded-arrival explanation (occupies the permission row's slot).
-		el("TextLabel", {
-			Name = "WaitingInfoLabel",
-			Size = UDim2.new(1, 0, 0, 72),
-			Position = UDim2.fromOffset(0, 54),
-			BackgroundTransparency = 1,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 12,
-			TextWrapped = true,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextYAlignment = Enum.TextYAlignment.Top,
-			TextColor3 = Theme.Palette.TextPrimary,
-			Text = "All city plots are full. Your saved city will auto-assign when a plot opens. Visit public plots or the Hub in the meantime.",
-			Visible = function()
-				return findPlotRecord(model.plots(), model.assignedPlotId()) == nil
-					and readArrival().state == "WAITING_FOR_PLOT"
-			end,
 			Parent = statusCard,
 		})
 
@@ -319,9 +261,6 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 			Position = UDim2.fromOffset(0, 78),
 			Size = UDim2.new(1, 0, 0, Theme.MinTouchTargetPx),
 			BackgroundTransparency = 1,
-			Visible = function()
-				return findPlotRecord(model.plots(), model.assignedPlotId()) ~= nil
-			end,
 			Parent = statusCard,
 		})
 		el("UIListLayout", {
@@ -363,9 +302,7 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 					return Theme.Palette.TextPrimary
 				end,
 				Activated = function()
-					if findPlotRecord(model.plots(), model.assignedPlotId()) ~= nil then
-						model.onSelectAccessMode(item.mode)
-					end
+					model.onSelectAccessMode(item.mode)
 				end,
 				Parent = permRow,
 			})
@@ -399,12 +336,6 @@ function PlotHud.mount(targetParent: Instance, model: HudModel): () -> ()
 			Font = Enum.Font.GothamBold,
 			TextSize = 13,
 			TextColor3 = Theme.Palette.TextPrimary,
-			TextTransparency = function()
-				return if model.assignedPlotId() ~= nil then 0 else 0.5
-			end,
-			AutoButtonColor = function()
-				return model.assignedPlotId() ~= nil
-			end,
 			Text = "My Plot",
 			Activated = function()
 				local myId = model.assignedPlotId()

@@ -29,11 +29,6 @@ local PlotController = {
 local controllerTrove = Trove.new()
 local plotsSource = Vide.source({} :: { PlotTypes.PlotStateRecord })
 local assignedPlotIdSource = Vide.source(nil :: string?)
-local arrivalSource = Vide.source({
-	state = "LOADING",
-	position = nil,
-	count = 0,
-} :: PlotHud.ArrivalViewState)
 local directoryOpenSource = Vide.source(false)
 local notificationSource = Vide.source({
 	category = "info",
@@ -72,41 +67,9 @@ local function applyDirectoryPayload(payload: any)
 	if payload.assignedPlotId == nil or type(payload.assignedPlotId) == "string" then
 		assignedPlotIdSource(payload.assignedPlotId)
 	end
-	local assigned = assignedPlotIdSource()
-	local rawArrivalState: any = payload.arrivalState
-	local nextArrivalState: PlotTypes.PlotArrivalState = "LOADING"
-	if PlotTypes.isValidArrivalState(rawArrivalState) then
-		nextArrivalState = rawArrivalState :: PlotTypes.PlotArrivalState
-	elseif assigned ~= nil then
-		nextArrivalState = "ASSIGNED"
-	end
-	local rawPosition: any = payload.waitingPosition
-	local nextPosition: number? = nil
-	if
-		type(rawPosition) == "number"
-		and rawPosition >= 1
-		and rawPosition == math.floor(rawPosition)
-	then
-		nextPosition = rawPosition
-	end
-	local rawCount: any = payload.waitingCount
-	local nextCount = 0
-	if type(rawCount) == "number" and rawCount >= 0 and rawCount == math.floor(rawCount) then
-		nextCount = rawCount
-	end
-	-- Single atomic table update avoids tearing between state, position and count.
-	arrivalSource({
-		state = nextArrivalState,
-		position = nextPosition,
-		count = nextCount,
-	})
 end
 
 local function handleSelectAccessMode(mode: PlotTypes.PlotAccessMode)
-	if assignedPlotIdSource() == nil or arrivalSource().state ~= "ASSIGNED" then
-		pushNotification("info", "You do not have an assigned plot yet.")
-		return
-	end
 	task.spawn(function()
 		local rpcRes = ClientNet.invokeServer("SetPlotAccessMode", mode)
 		if not rpcRes.ok then
@@ -165,9 +128,6 @@ function PlotController:Start()
 		if playerGui ~= nil then
 			local unmount = PlotHud.mount(playerGui, {
 				assignedPlotId = assignedPlotIdSource,
-				arrival = function(): PlotHud.ArrivalViewState
-					return arrivalSource()
-				end,
 				plots = plotsSource,
 				directoryOpen = directoryOpenSource,
 				notification = notificationSource,

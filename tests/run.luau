@@ -40,17 +40,14 @@ local function compileWithLune(source: string, chunkName: string, env: { [string
 	})
 end
 
+local dm = Harness.createEnvironment(files, compileWithLune)
 local runner = Harness.createSuiteRunner()
 
 local specFiles = fs.readDir("tests/specs")
 table.sort(specFiles)
 
--- Each spec file gets a fresh DataModel and module cache. Production modules hold
--- singleton state (services, rate limiters, friendship caches), so sharing one
--- environment lets an earlier spec leak state into a later one.
 for _, specFile in specFiles do
 	if string.sub(specFile, -10) == ".spec.luau" then
-		local dm = Harness.createEnvironment(files, compileWithLune)
 		local specSource = fs.readFile("tests/specs/" .. specFile)
 		local specBytecode = luau.compile(specSource)
 		local chunk = luau.load(specBytecode, {

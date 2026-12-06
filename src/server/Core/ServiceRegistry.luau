@@ -36,12 +36,8 @@ local ServiceRegistry = {}
 
 function ServiceRegistry.create(options: RegistryOptions?): Registry
 	local opts: RegistryOptions = options or {}
-	local spawnTask: (() -> ()) -> () = opts.spawnFn or function(fn: () -> ())
-		task.spawn(fn)
-	end
-	local warnFn: (string) -> () = opts.warnFn or function(message: string)
-		warn(message)
-	end
+	local spawnTask = opts.spawnFn or task.spawn
+	local warnFn = opts.warnFn or warn
 
 	local byName: { [string]: ServerService } = {}
 	local ordered: { ServerService } = {}
@@ -91,10 +87,7 @@ function ServiceRegistry.create(options: RegistryOptions?): Registry
 		for _, svc in ordered do
 			local initFn = svc.Init
 			if initFn ~= nil then
-				local ok, err = pcall(function(): any
-					initFn(svc)
-					return nil
-				end)
+				local ok, err = pcall(initFn, svc)
 				if not ok then
 					error(
 						string.format(
@@ -115,10 +108,7 @@ function ServiceRegistry.create(options: RegistryOptions?): Registry
 			if startFn ~= nil then
 				local targetSvc = svc
 				spawnTask(function()
-					local ok, err = pcall(function(): any
-						startFn(targetSvc)
-						return nil
-					end)
+					local ok, err = pcall(startFn, targetSvc)
 					if not ok then
 						warnFn(
 							string.format(
@@ -138,10 +128,7 @@ function ServiceRegistry.create(options: RegistryOptions?): Registry
 		for _, svc in ordered do
 			local hook = svc.OnPlayerAdded
 			if hook ~= nil then
-				local ok, err = pcall(function(): any
-					hook(svc, player)
-					return nil
-				end)
+				local ok, err = pcall(hook, svc, player)
 				if not ok then
 					warnFn(
 						string.format(
@@ -162,10 +149,7 @@ function ServiceRegistry.create(options: RegistryOptions?): Registry
 			local svc = ordered[index]
 			local hook = svc.OnPlayerRemoving
 			if hook ~= nil then
-				local ok, err = pcall(function(): any
-					hook(svc, player)
-					return nil
-				end)
+				local ok, err = pcall(hook, svc, player)
 				if not ok then
 					warnFn(
 						string.format(
