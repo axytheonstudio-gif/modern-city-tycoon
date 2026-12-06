@@ -5,11 +5,11 @@
 
 ---
 
-## Current Status: Milestone 1 + Phase 3A (D1/D2) Complete — Economy Disabled Pending D3–D10
+## Current Status: Milestone 1 + Phase 3A + Phase 3B Complete (Economy Implemented Gated OFF)
 
-**Protocol:** `0.4.0-phase2.1` · **Schema:** v2 (additive 3A fields) · **Mode:** `--!strict` Luau (38 authored modules) · **Headless specs:** 125/125 passing  
-**Approved & implemented:** D1 (draft-scoped single-commit economy library) + D2 Option A (mirrored `cashDelta` undo/redo) — proven in isolated fixtures.  
-**Still disabled / inert in production:** live costs, passive income, progression unlocks, Robux monetisation, and vehicles — awaiting Friday review + one-shot owner approval of `D3–D10` in [`docs/PHASE_3_BALANCE_SHEET_DRAFT.md`](docs/PHASE_3_BALANCE_SHEET_DRAFT.md).
+**Protocol:** `0.4.0-phase2.1` (D10 `0.5.0-phase3` deferred to activation) · **Schema:** v2 (additive 3A/3B fields, self-healing reconcile) · **Mode:** `--!strict` Luau (42 authored modules) · **Headless specs:** 147/147 passing (23 spec files)  
+**Approved & implemented:** D1 + D2 Option A (Phase 3A) and D3–D10 + Q1–Q3 provisionally approved 2026-12-05 after Friday review (Phase 3B), with all five Friday corrections landed and regression-tested.  
+**Still disabled in production:** `EconomyBalance.PRODUCTION_ACTIVATED = false`, `economyEnabled = false`, catalog `cost = nil`. Live costs, passive income, starter grants, HUD economy pill, Robux monetisation and vehicles stay OFF until **real Roblox Studio playtests + live DataStore acceptance** and explicit owner authorization. **Nothing merged to `main`, PR #5 stays Draft, nothing published.**
 
 ### Integrated & Verified (Headless CI)
 - **Phase 0 — Foundation & security:** typed `ServiceRegistry` / `ControllerRegistry`, validated + token-bucket rate-limited `ServerNet`/`ClientNet` (14 endpoints, no S2C RemoteFunctions), session-locked `DataService` (vendored ProfileStore v1.0.3, atomic deep-copy `mutate` + schema validation rollback), versioned `ProfileSchema` v2 + `ProfileMigrations`, `VehiclePhysicsGuard`, isolated A-Chassis sandbox, pinned Rokit/Wally dependency & license governance.
@@ -27,12 +27,19 @@
   - Single-`mutate` economic `place` / `remove` / `undo` / `redo` with early pre-staging affordability checks, attach-failure rollback of debit + ledger + layout, exact conservation across undo/redo loops, and retry-safe shared-wallet contention handling.
   - Additive v2 fields (`wallet.ledger`, server-only `economy.fractionalCarry`, `progression.xpTotal`) backfilled on load with matching server & client-snapshot validators; post-commit coalesced `DataService.requestSave` outside `mutate`.
   - Production passes no economy policy: missing/invalid policy or unpriced blueprint fails closed with `economy_unavailable`.
+- **Phase 3B — Economy, accrual & progression (D3–D10 + Q1–Q3, gated OFF):**
+  - `EconomyBalance`: central validated tuning constants + activation switch (`PRODUCTION_ACTIVATED = false`); `EconomyRules` per-building × category rates clamped at `$1,500/min` with full piece validation, and overflow-checked integer-twelfths `accrueTicks`.
+  - `IncomeScheduler` (single 5 s Heartbeat loop, priority 60 so teardown precedes `DataService`): missed-tick catch-up (Q3), `0..11` `fractionalCarry`, full-vault pause/resume without wrap, empty-plot skip, Q1 `requestSave` ≤ once/60 s strictly post-commit (~$1,550 nominal crash exposure at cap + latency/failures — no strict durability claim).
+  - `ProgressionRules` + `ProgressionService`: +1 XP per $10 earned (`economy.xpDollarCarry` `0..9`), `xpRequired(L) = 100*L`, grant-once milestones, multi-level-crossing unlocks (`urban_workshop` at Level 3 + 100 XP), zero XP on build/remove/move/undo/redo/refunds/top-up.
+  - Q2 one-time starter top-up to `max(cash, $1,000)` (`starter_grant` marker); legacy v2 carry self-heal in `ProfileSchema.reconcile`; `EconomyService.debit`/`applyDelta` enforce `maxCash` even on already over-cap balances and `$0` deltas.
+  - Client `BuildingHud` economy pill + cost/income labels + refund-aware friendly errors, driven purely by server snapshots/results (still 14 C2S endpoints, zero new remotes).
 
-See [`docs/MILESTONE_1_AUDIT_REPORT.md`](docs/MILESTONE_1_AUDIT_REPORT.md) for the M1 audit and [`docs/PHASE_3A_COMPLETION_REPORT.md`](docs/PHASE_3A_COMPLETION_REPORT.md) for D1/D2 invariants, test proofs, and CI evidence. Studio/device/live-DataStore tests remain pending before economy activation.
+See [`docs/MILESTONE_1_AUDIT_REPORT.md`](docs/MILESTONE_1_AUDIT_REPORT.md), [`docs/PHASE_3A_COMPLETION_REPORT.md`](docs/PHASE_3A_COMPLETION_REPORT.md), and [`docs/PHASE_3B_COMPLETION_REPORT.md`](docs/PHASE_3B_COMPLETION_REPORT.md) for invariants, test proofs, CI evidence, and the pre-activation Studio + live DataStore checklist.
 
 ### Key Documentation
+- [`docs/PHASE_3B_COMPLETION_REPORT.md`](docs/PHASE_3B_COMPLETION_REPORT.md) — Phase 3B economy/accrual/progression (gated OFF), Friday fixes & pre-activation checklist
 - [`docs/PHASE_3A_COMPLETION_REPORT.md`](docs/PHASE_3A_COMPLETION_REPORT.md) — Phase 3A D1+D2 transaction scaffolding, invariants & CI verification
-- [`docs/PHASE_3_BALANCE_SHEET_DRAFT.md`](docs/PHASE_3_BALANCE_SHEET_DRAFT.md) — Friday review packet (PR #2 + Draft PR #5), starter balance sheet & D3–D10 ballot
+- [`docs/PHASE_3_BALANCE_SHEET_DRAFT.md`](docs/PHASE_3_BALANCE_SHEET_DRAFT.md) — Friday review packet, approved balance sheet (corrected), area-based packing bounds & D3–D10 / Q1–Q3 record
 - [`docs/MILESTONE_1_AUDIT_REPORT.md`](docs/MILESTONE_1_AUDIT_REPORT.md) — Milestone 1 foundation/integration audit, defect fixes & production readiness gates
 - [`docs/PHASE_3_PLANNING_REPORT.md`](docs/PHASE_3_PLANNING_REPORT.md) / [`docs/PHASE_3_ARCHITECTURE_PROPOSAL.md`](docs/PHASE_3_ARCHITECTURE_PROPOSAL.md) — Economy/income/progression architecture & D1–D10 owner decision gate
 - [`docs/PHASE_2_COMPLETION_REPORT.md`](docs/PHASE_2_COMPLETION_REPORT.md) / [`docs/PHASE_2_1_COMPLETION_REPORT.md`](docs/PHASE_2_1_COMPLETION_REPORT.md) — Building placement & management reports
@@ -68,7 +75,9 @@ modern-city-tycoon/
 │   │   │   ├── PlotService.luau      # 8-plot claims, permissions, boundary guard & arrival queue
 │   │   │   ├── BuildingService.luau  # Building lifecycle adapter (incl. deferred handoff restore)
 │   │   │   ├── BuildingTransactions.luau # Single-mutate place/remove/move/undo/redo + D1/D2 cashDelta
-│   │   │   ├── EconomyService.luau     # Draft-scoped sole wallet writer + 100-entry ledger (no remotes)
+│   │   │   ├── EconomyService.luau     # Draft-scoped sole wallet writer + ledger + Q2 starter grant
+│   │   │   ├── ProgressionService.luau # Draft-only XP, milestones & multi-level unlocks (no remotes)
+│   │   │   ├── IncomeScheduler.luau    # Shared 5 s accrual loop, Q3 catch-up & Q1 60 s save coalescing
 │   │   │   └── TelemetryService.luau   # Bounded server-only readiness counters
 │   │   ├── World/{CityWorldBuilder,BuildingRenderer}.luau
 │   │   └── Vendor/ProfileStore/      # Vendored MadStudioRoblox/ProfileStore v1.0.3 (Apache-2.0)
@@ -82,12 +91,12 @@ modern-city-tycoon/
 │       ├── Core/Types.luau
 │       ├── Buildings/                # BlueprintCatalog, PlacementPlan, MovePlan, BuildHistory, Models
 │       ├── Data/{ProfileSchema,ProfileMigrations}.luau # Versioned schema v2 + client snapshot check
-│       ├── Economy/{EconomyRules,EconomyIntent}.luau # Pure price/refund/delta math & intent validation
+│       ├── Economy/                  # EconomyBalance (gate + tuning), EconomyRules, EconomyIntent, ProgressionRules
 │       ├── Plots/PlotTypes.luau      # Plot records, access modes & arrival-state types
 │       ├── World/CityWorldConfig.luau
 │       ├── Net/{Contract,RateLimiter,Validators}.luau
 │       ├── Security/PhysicsValidationRules.luau
 │       └── Vendor/Paddock/{Grid,Layout}.luau # Vendored Paddock grid foundation (MIT)
-├── tests/                            # Headless Lune/Luau specs (125 specs across 22 spec files)
+├── tests/                            # Headless Lune/Luau specs (147 specs across 23 spec files)
 └── tools/verify_foundation.py        # Policy gate for strict Luau, licenses & dependency lock
 ```

@@ -1,7 +1,10 @@
 # Phase 3 Balance Sheet Draft & Friday Review Packet
 
-**Status:** DRAFT for Friday + one-shot owner approval · **Nothing in this sheet is live in code**  
-**Date:** 2026-12-05 · **Production state:** `economyEnabled = false`, all blueprint `cost`/`incomePerMinute` = `nil`
+**Status:** **PROVISIONALLY APPROVED by owner (2026-12-05)** after Friday engineering review · Implemented in Phase 3B **gated OFF** (`docs/PHASE_3B_COMPLETION_REPORT.md`)  
+**Date:** 2026-12-05 · **Production state:** `EconomyBalance.PRODUCTION_ACTIVATED = false`, `economyEnabled = false`, catalog `cost`/`incomePerMinute` = `nil`, protocol `0.4.0-phase2.1`  
+**Activation condition:** real Roblox Studio playtests + live DataStore acceptance + explicit owner authorization. **No merge, no publish.**
+
+> **Friday review outcome (2026-12-05):** all five required corrections are resolved and regression-tested (see `docs/PHASE_3B_COMPLETION_REPORT.md` §2): (1) `maxCash` enforced on over-cap balances in `debit`/`credit`/`applyDelta` (including `$0` deltas); (2) Q1 exposure corrected below to **~$1,550 nominal** + latency/failures (no strict durability claim); (3) §5 walkthrough recomputed exactly on the 5 s-tick grid; (4) §2/§3 packing counts relabeled **area-based estimates**; (5) production economy remains disabled pending Studio + live DataStore acceptance.
 
 ---
 
@@ -61,27 +64,27 @@ Please challenge payback pacing, plot-cap vs income-cap interaction, XP anti-far
 
 ---
 
-## 2. Starter Economy Table (Draft — Not Live)
+## 2. Starter Economy Table (Approved Provisionally — Gated OFF in Production)
 
 | Parameter / Blueprint | Draft Value | Notes |
 | --- | --- | --- |
-| `STARTING_CASH` (D6) | **$1,000** | One-time default in new profiles (existing v2 profiles keep current cash on migration). |
+| `STARTING_CASH` (D6 / Q2) | **$1,000** | One-time top-up to `max(existingCash, $1,000)` guarded by `completedMilestones.starter_grant`; non-earned (0 XP, no `lifetimeCashEarned`). |
 | `MAX_CASH` (D6) | **$999,999,999** | Positive safe-integer corruption/overflow bound; ~11,112 h at the $1,500/min cap to reach. |
 | Currency granularity (D6) | **Integer dollars** | Matches existing `nonNegativeSafeInt` and Phase 3A ledger. |
 | `REFUND_RATIO` (D3) | **0.50 (floor)** | `floor(cost * 0.5)`; demolition sink; undo claws back exact refund (D2). |
-| Accrual window (D4) | **Online-only, 5 s tick** | No offline earnings in Phase 3; crash exposure ≤ 5 s of income. |
+| Accrual window (D4 / Q1 / Q3) | **Online-only, 5 s tick** | Integer twelfths + in-session missed-tick catch-up. Passive save cadence 60 s → **~$1,550 nominal** crash exposure at cap + latency/failures (not a durability guarantee). |
 | Category multipliers (D5) | Residential **1.0×** · Commercial **1.0×** · Industrial **1.0×** · Decorations **0.0×** | Rates below already encode category identity; multipliers are a live tuning knob. |
 | `MAX_CITY_INCOME` (D5) | **$1,500 / min** (revised from $600 — see §3) | Per-plot hard cap; reached only above ~73% plot coverage with best-in-tier buildings. |
 | `urban_workshop` unlock | **Level 3** (`progression.unlockedBlueprints`) | Grant-once milestone `unlock_workshop`; server-checked in `PlacementPlan` already. |
 
-| Blueprint | Category | Footprint (cells) | Unlock | Cost | 50% Refund | Income / min | Payback | Income / cell / min | Max on 24×24 plot | Full-plot cost | Full-plot income |
+| Blueprint | Category | Footprint (cells) | Unlock | Cost | 50% Refund | Income / min | Payback | Income / cell / min | Area-based count `⌊576/cells⌋` *(estimate only)* | Cost at area bound | Income at area bound |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Courtyard Home | Residential | 5×4 = **20** | Start | **$250** | $125 | **$12** | 20.8 min | $0.60 | 28 (560 cells) | $7,000 | $336/min |
 | Corner Studio | Commercial | 4×3 = **12** | Start | **$400** | $200 | **$25** | 16.0 min | $2.08 | 48 (576 cells) | $19,200 | $1,200/min |
 | Urban Workshop | Industrial | 5×3 = **15** | Level 3 | **$900** | $450 | **$55** | 16.4 min | $3.67 | 38 (570 cells) | $34,200 | $2,090/min → **$1,500/min capped** |
-| City Planter | Decorations | 1×1 = **1** | Start | **$50** | $25 | **$0** | — (cosmetic) | $0.00 | 64 (`maxCount`) | $3,200 | $0/min |
+| City Planter | Decorations | 1×1 = **1** | Start | **$50** | $25 | **$0** | — (cosmetic) | $0.00 | 576 → **64 (`maxCount` cap)** | $3,200 (at 64) | $0/min |
 
-All four stay within the existing per-blueprint `maxCount = 64` even at maximum packing.
+**Packing caveat (Friday #4):** `28 / 48 / 38` are pure **area-based upper estimates** `⌊576 / footprintCells⌋`, **not verified maximum placements**. Actual axis-aligned 5×4 / 4×3 / 5×3 rectangle packing (plus rotation, road/spawn clearances, and Paddock placement rules) has not been exhaustively solved or verified in Studio. Home/Studio/Workshop stay within `maxCount = 64` under these area bounds; Planter is explicitly capped at `maxCount = 64` ($3,200), not 576.
 
 ---
 
@@ -89,11 +92,13 @@ All four stay within the existing per-blueprint `maxCount = 64` even at maximum 
 
 A hard income cap that saturates early removes the core tycoon motivation to finish building the plot:
 
-| Hard cap | Corner Studios to hit cap (% of 576 cells) | Urban Workshops to hit cap (% of 576 cells) | Effect |
+Counts and coverage below are **area-based estimates** from `count × footprintCells / 576`, not verified maximum packing layouts:
+
+| Hard cap | Area-based Corner Studios to hit cap (% of 576 cells) | Area-based Urban Workshops to hit cap (% of 576 cells) | Effect |
 | --- | --- | --- | --- |
-| $600/min (initial placeholder) | 24 studios = 288 cells (**50%**) | 11 workshops = 165 cells (**28.6%**) | **Bad:** over 70% of the plot earns $0 marginal income for Industrial players. |
-| $1,200/min | 48 studios = 576 cells (**100%**) | 22 workshops = 330 cells (**57.3%**) | Acceptable for Commercial, still caps Industrial just past half-plot. |
-| **$1,500/min (recommended)** | 48 studios = $1,200/min (**never capped**) | 28 workshops = 420 cells (**72.9%**) | **Best:** every non-Industrial plot earns 100% of displayed rate; Industrial caps only near 3/4 build-out. |
+| $600/min (initial placeholder) | 24 studios = 288 cells (**50%**) | 11 workshops = 165 cells (**28.6%**) | **Bad:** ~71% of plot area earns $0 marginal income for pure Industrial builds. |
+| $1,200/min | 48 studios = 576 cells (**100%**, area bound `⌊576/12⌋`) | 22 workshops = 330 cells (**57.3%**) | Acceptable for Commercial, still caps Industrial just past half-plot area. |
+| **$1,500/min (approved)** | 48 studios = $1,200/min (**never capped**, even at area bound) | 28 workshops = 420 cells (**72.9%**) | **Best:** Residential/Commercial never hit the cap; Industrial caps only near 3/4 area build-out. |
 
 If Friday/owner prefer a **soft cap** instead: 100% up to $600/min, 25% marginal above $600/min up to a $1,200/min hard cap. Hard cap $1,500/min is simpler for players to read on the HUD ("City income: $1,485/min" → "$1,500/min CAP").
 
@@ -101,18 +106,19 @@ If Friday/owner prefer a **soft cap** instead: 100% up to $600/min, 25% marginal
 
 ## 4. Integer-Exact 5-Second Accrual (Uses Phase 3A `fractionalCarry`)
 
-60 s ÷ 5 s = **12 ticks per minute**. Because Phase 3A validated `economy.fractionalCarry` as a **non-negative integer**, accrual needs zero floating-point state:
+60 s ÷ 5 s = **12 ticks per minute**. `economy.fractionalCarry` is validated server-side as an integer in **`0..11`** (Q3), so accrual needs zero floating-point state. `IncomeScheduler` also batches **missed in-session intervals** (`ticks = floor(accumulated / 5)`, Q3) into the same formula:
 
 ```text
-carry  = economy.fractionalCarry + cityIncomePerMinute   -- cityIncomePerMinute already clamped to MAX_CITY_INCOME
-payout = math.floor(carry / 12)
-economy.fractionalCarry = carry % 12                     -- invariant: 0 .. 11
+total  = economy.fractionalCarry + cityIncomePerMinute * ticks  -- cityIncomePerMinute clamped to MAX_CITY_INCOME
+payout = math.floor(total / 12)
+economy.fractionalCarry = total % 12                            -- invariant: 0 .. 11
 if payout > 0 then EconomyService.creditEarned(draft, payout, "income:tick", MAX_CASH) end
 ```
 
-- Exact over any time window: every 12 ticks pays precisely `cityIncomePerMinute` dollars.
-- One `DataService.mutate` per active plot per 5 s (only when `cityIncomePerMinute > 0`), coalesced `requestSave` only if balance materially changed (recommend save every 60 s or on threshold, not every 5 s — see open question Q3).
-- When `wallet.cash` would exceed `MAX_CASH`, `creditEarned` returns `cash_limit_exceeded`: accrual pauses cleanly (no wrap, no negative cash); HUD shows "Vault full".
+- Exact over any time window: every 12 ticks at constant rate pays precisely `cityIncomePerMinute` dollars.
+- One `DataService.mutate` per earning player per due batch (skipped entirely for empty plots or full vaults).
+- **Q1 save cadence:** `DataService.requestSave` is coalesced to **at most once per 60 s** per earning player (2 s debounce), strictly **after** commit — never inside `mutate`. Player build actions request saves immediately (same 2 s debounce).
+- When a payout would exceed `MAX_CASH`, accrual **pauses cleanly**, holds `fractionalCarry`, and resumes after the player spends down (no wrap, no negative cash).
 
 ---
 
@@ -121,12 +127,12 @@ if payout > 0 then EconomyService.creditEarned(draft, payout, "income:tick", MAX
 **Critical rule:** **Never grant XP on `place`, `remove`, `undo`, or `redo`.** Under D2 Option A, `place → undo(place)` refunds 100% of cash at zero net cost; granting placement XP would let a player farm infinite XP for free.
 
 **Proposed XP sources (all server-derived):**
-1. **Earned income:** `+1 XP` per **$10** of `creditEarned` (accumulate dollar remainder alongside `xp`/`xpTotal`). Refund `credit()` and undo/redo deltas grant **0 XP**.
+1. **Earned income:** `+1 XP` per **$10** of `creditEarned` (persisted server-side remainder `economy.xpDollarCarry` in `0..9`). Refund `credit()`, Q2 starter top-up, and undo/redo deltas grant **0 XP**.
 2. **Grant-once milestones** (stored in existing `progression.completedMilestones[id] = timestamp`):
 
 | Milestone id | Condition (server-checked) | XP |
 | --- | --- | --- |
-| `first_building` | First building ever committed (and not undone to zero buildings) | +25 |
+| `first_building` | ≥ 1 simultaneous building in committed `cityLayout` | +25 |
 | `three_buildings` | ≥ 3 simultaneous buildings in `cityLayout` | +25 |
 | `first_studio` | First `corner_studio` present in `cityLayout` | +25 |
 | `five_buildings` | ≥ 5 simultaneous buildings | +50 |
@@ -138,14 +144,25 @@ if payout > 0 then EconomyService.creditEarned(draft, payout, "income:tick", MAX
 
 **Level curve:** `xpRequired(L) = 100 × L` (L1→2: 100 XP; L2→3: 200 XP = **300 cumulative**; L3→4: 300 XP = **600 cumulative**; L4→5: 400 XP = **1,000 cumulative**). `progression.xpTotal` stores lifetime XP; `xp = xpTotal - cumulativeXPForLevel(level)`.
 
-### Early-Game Pacing Walkthrough (online, no rejoin abuse)
-- **t = 0 min ($1,000):** buy 1 Corner Studio ($400) + 2 Courtyard Homes ($500) → **$100 left**, **+$49/min**; milestones `first_building` +25, `three_buildings` +25, `first_studio` +25 = **75 XP**.
-- **t ≈ 6 min (~$400 earned, +40 XP):** buy 2nd Studio → **+$74/min**; **Level 2** (115+ XP) around minute 3–4.
-- **t ≈ 11.5 min:** buy 3rd Studio → **+$99/min** (~195 XP).
-- **t ≈ 15.5 min:** crosses **$100/min** (+75 XP) → **Level 3 (~300 cumulative XP)** around minute 16–19 → unlocks Urban Workshop (+100 XP).
-- **t ≈ 20–24 min:** affords first **Urban Workshop ($900)** → **+$154+/min**.
-- **t ≈ 60 min:** ~$300–$450/min city (~$10k–$15k gross earned), Level 5–6.
-- **Full plot build-out ($19.2k–$34.2k):** ~3–5 hours of active play without additional sinks — appropriate for Phase 3 before Phase 4 adds tiers/upgrades (`maxTier` currently 1) and more blueprints.
+### Exact Early-Game Walkthrough (Friday #3 correction — simulated on the 5 s-tick grid, encoded in specs)
+
+**Policy assumption:** open with 1 Corner Studio + 2 Courtyard Homes at `t = 0`, then buy the next building on the **first 5 s tick** where post-purchase cash is `>= $0` (no demolition, no rejoin, online continuous). Because placement grants **0 XP**, buying a building *reduces* cash on hand and *delays* XP from earned income — the earlier draft's "Level 2 at min 3–4" was arithmetically impossible (at $49/min = $4.9 XP/min, 75 → 100 XP needs **25 XP = $250 earned** = **5m06s+**).
+
+| Time | Event | Cash after | City income | `xpTotal` (level, xp into level) | Milestones / unlocks granted at step |
+| --- | --- | --- | --- | --- | --- |
+| **0m00s** (0 s) | Place 1 Studio ($400) + 2 Homes (2×$250) | **$100** | **$49/min** | **75** (L1, 75/100) | `first_building` +25, `first_studio` +25, `three_buildings` +25 |
+| **5m10s** (310 s) | 62nd tick: cumulative earned = $254 → +25 XP | **$354** | $49/min | **100** (**L2**, 0/200) | — (Level 2 reached) |
+| **6m10s** (370 s) | Buy **2nd Studio** ($400) | **$2** | **$74/min** | **105** (L2, 5/200) | — |
+| **11m35s** (695 s) | Buy **3rd Studio** ($400) | **$3** | **$99/min** | **195** (L2, 95/200) | `five_buildings` +50 |
+| **15m40s** (940 s) | Buy **4th Studio** ($400) → crosses $100/min | **$7** | **$124/min** | **410** (**L3**, 110/300) | `income_100` +75 → 310 XP (**L3**) → unlocks `urban_workshop` + `unlock_workshop` +100 |
+| **22m55s** (1,375 s) | Buy **1st Urban Workshop** ($900) | **$6** | **$179/min** | **500** (L3, 200/300) | — |
+
+*(Before `income_100` fires at 15m40s, earned-income XP carry is 3 dollars: 25 + 90 = 115 earned XP milestones+income; exact totals above include persisted `xpDollarCarry` across all ticks.)*
+
+**Extended pacing (same greedy policy: 3 Studios → alternate Workshop / Studio as affordable):**
+- **30m00s:** 9 buildings (130 cells), **$259/min**, cash **$117**, gross earned **$3,417**, **641 XP (Level 4)**; `income_300` not yet reached.
+- **60m00s:** 26 buildings (358 cells), **$924/min**, cash **$8,042**, gross earned **$22,142**, **2,664 XP (Level 7)**.
+- **Full plot build-out ($19.2k–$34.2k at area bounds):** ~1.5–2.5 hours of active play (at 60m total lifetime cash generated is `$1,000 + $22,142 = $23,142` and rising at `$924/min`). Phase 4 tiers/upgrades (`maxTier` currently 1) add longer-term sinks.
 
 ---
 
@@ -153,19 +170,21 @@ if payout > 0 then EconomyService.creditEarned(draft, payout, "income:tick", MAX
 
 D1 and D2 (Option A) are **already approved and implemented in Phase 3A**. D7's degraded-arrival queue is **already implemented in Milestone 1**. Reply "Approve all recommendations" or list overrides by `#`.
 
-| # | Decision | Recommendation | Owner call |
+| # | Decision | Approved value | Owner call |
 | --- | --- | --- | --- |
-| D3 | Demolition refund | **50%, floored** (`floor(cost * 0.5)`) | ☐ Approve / ✎ ____ |
-| D4 | Offline income | **Online-only** (5 s integer-exact tick; defer offline to Phase 4) | ☐ Approve / ✎ ____ |
-| D5 | Income model | **Per-building `incomePerMinute` × category multiplier (1.0×/1.0×/1.0×/0×), hard cap `MAX_CITY_INCOME = $1,500/min`** | ☐ Approve / ✎ ____ |
-| D6 | Currency & starting cash | **Integers; `STARTING_CASH = $1,000`; `MAX_CASH = $999,999,999`** | ☐ Approve / ✎ ____ |
-| D7 | Plot ceiling | **Keep 8 plots + M1 degraded-arrival queue** (already built) | ☐ Approve / ✎ ____ |
-| D8 | Vehicles | **Defer to Phase 4** | ☐ Approve / ✎ ____ |
-| D9 | Robux monetisation | **Out of scope for Phase 3** (`processedReceipts` stays inert) | ☐ Approve / ✎ ____ |
-| D10 | Protocol tag | **Bump `0.4.0-phase2.1` → `0.5.0-phase3` when economy goes live in Phase 3B** (not during inert 3A) | ☐ Approve / ✎ ____ |
-| — | Blueprint prices/rates (§2) & XP curve (§5) | **Adopt §2 + §5 draft** | ☐ Approve / ✎ ____ |
+| D3 | Demolition refund | **50%, floored** (`floor(cost * 0.5)`) | ✅ Provisionally approved 2026-12-05 |
+| D4 | Offline income | **Online-only** (5 s integer-exact tick; defer offline to Phase 4) | ✅ Provisionally approved 2026-12-05 |
+| D5 | Income model | **Per-building `incomePerMinute` × category multiplier (1.0×/1.0×/1.0×/0×), hard cap `MAX_CITY_INCOME = $1,500/min`** | ✅ Provisionally approved 2026-12-05 |
+| D6 | Currency & starting cash | **Integers; `STARTING_CASH = $1,000`; `MAX_CASH = $999,999,999`** | ✅ Provisionally approved 2026-12-05 |
+| D7 | Plot ceiling | **Keep 8 plots + M1 degraded-arrival queue** (already built) | ✅ Provisionally approved 2026-12-05 |
+| D8 | Vehicles | **Defer to Phase 4** | ✅ Provisionally approved 2026-12-05 |
+| D9 | Robux monetisation | **Out of scope for Phase 3** (`processedReceipts` stays inert) | ✅ Provisionally approved 2026-12-05 |
+| D10 | Protocol tag | **Bump `0.4.0-phase2.1` → `0.5.0-phase3` ONLY at actual economy activation** (after Studio + live DataStore acceptance) | ✅ Provisionally approved 2026-12-05 (deferred to activation) |
+| — | Blueprint prices/rates (§2) & XP curve (§5) | **Adopt §2 + §5** (packing labeled area-based estimates; walkthrough corrected) | ✅ Provisionally approved 2026-12-05 |
 
-### Open Tuning Questions for Friday / Owner
-- **Q1 (Save cadence for passive income):** economic *player actions* already call `requestSave` (2 s coalesced). For 5 s income ticks, recommend requesting a save at most once per **60 s** per active earning player (plus existing 300 s autosave + `EndSession`), capping crash loss to ≤60 s of income (≤$25 at $1,500/min) without DataStore write amplification. Approve?
-- **Q2 (Existing v2 testers):** should existing dev/test profiles with `cash = 0` be topped up to `STARTING_CASH` once via a grant-once `starter_grant` marker when D6 goes live, or only brand-new profiles? Recommend **one-time top-up to max(current, $1,000)** guarded by a milestone flag so existing testers aren't stuck at $0.
-- **Q3 (Tightening `fractionalCarry`):** in Phase 3B, tighten `economy.fractionalCarry` validator from any non-negative int to **`0..11`** to match the 12-tick accumulator.
+*Condition on all approvals: production stays disabled (`PRODUCTION_ACTIVATED = false`) until real Studio playtests + live DataStore acceptance pass and the owner explicitly authorizes activation/merge.*
+
+### Tuning Questions Q1–Q3 — Resolved (2026-12-05)
+- **Q1 (Save cadence for passive income) — APPROVED with corrected exposure:** player build actions call `requestSave` (2 s debounce); passive income requests a save **at most once per 60 s** per earning player (plus 300 s autosave + `EndSession`). **Corrected exposure arithmetic (Friday #2):** at `MAX_CITY_INCOME = $1,500/min = $25/s`, a 60 s cadence plus the 2 s debounce puts **~$1,550 nominal** (`62 s × $25/s`) of earned income at risk in a crash window, **plus DataStore write latency, throttling, or outages** (up to the 300 s autosave cycle or worse if saves fail). This is **best-effort loss reduction, NOT a strict durability guarantee**. Money and layout still commit/revert together in the same profile.
+- **Q2 (Existing v2 testers) — APPROVED:** one-time top-up to `max(existingCash, $1,000)` guarded by `completedMilestones.starter_grant` on join once activated. Non-earned credit: `0 XP`, no `lifetimeCashEarned`; replay can never raise a balance above `$1,000`.
+- **Q3 (`fractionalCarry` + catch-up) — APPROVED:** `economy.fractionalCarry` validated **`0..11`** (self-healed `% 12` on legacy v2 load), `economy.xpDollarCarry` validated **`0..9`**, and `IncomeScheduler` catches up missed in-session 5 s intervals in a single batched `mutate`.
