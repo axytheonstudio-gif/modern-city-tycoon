@@ -17,7 +17,6 @@ local CityWorldConfig = require(Shared.World.CityWorldConfig)
 local DataService = require(script.Parent.DataService)
 local PlotTypes = require(Shared.Plots.PlotTypes)
 local Signal = require(Packages.Signal)
-local TelemetryService = require(script.Parent.TelemetryService)
 local Trove = require(Packages.Trove)
 local Types = require(Shared.Core.Types)
 
@@ -34,9 +33,6 @@ export type PlotControllerOptions = {
 	clock: (() -> number)?,
 	onDirectoryChanged: DirectoryBroadcaster?,
 	onNotifyPlayer: PlayerNotifier?,
-	canAssignPlot: ((plotId: string) -> boolean)?,
-	beforePlotRelease: ((userId: number) -> ())?,
-	onDiagnostic: ((event: string) -> ())?,
 }
 
 type PlotSlot = {
@@ -63,12 +59,6 @@ type InFlightFriendshipLookup = {
 export type PlotManager = {
 	world: CityWorldBuilder.BuiltWorld?,
 	PlotChanged: any,
-	-- Fires ONLY when a queued player receives a plot after initial OnPlayerAdded
-	-- dispatch has already completed, so late city restoration can be triggered.
-	PlotAssigned: any,
-	canAssignPlot: ((plotId: string) -> boolean)?,
-	beforePlotRelease: ((userId: number) -> ())?,
-	isPlotAssignable: (self: PlotManager, plotId: string) -> boolean,
 	claimPlot: (
 		self: PlotManager,
 		player: Player,
@@ -110,11 +100,6 @@ export type PlotManager = {
 
 local EJECTION_NOTIFY_COOLDOWN = 2.5
 local DEFAULT_FRIENDSHIP_CACHE_TTL_SECONDS = 120.0
-local ARRIVAL_RETRY_DELAY_SECONDS = 3.0
-local MAX_ARRIVAL_PERSISTENCE_ATTEMPTS = 5
-
--- Plots quarantined for the lifetime of this server due to unsafe model cleanup.
-local serverQuarantinedPlots: { [string]: boolean } = {}
 
 local function defaultFriendshipChecker(visitor: Player, ownerUserId: number): boolean
 	return visitor:IsFriendsWithAsync(ownerUserId)
@@ -181,13 +166,10 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		then opts.friendshipCacheTtlSeconds
 		else DEFAULT_FRIENDSHIP_CACHE_TTL_SECONDS
 	local shouldBuildWorld = if opts.buildWorld == nil then true else opts.buildWorld
-	local emitDiagnostic: (event: string) -> () = opts.onDiagnostic or TelemetryService.increment
 
 	local managerTrove = Trove.new()
 	local plotChangedSignal = Signal.new()
-	local plotAssignedSignal = Signal.new()
 	local isShuttingDown = false
-	local lifecycleEpoch = 0
 
 	local builtWorld: CityWorldBuilder.BuiltWorld? = nil
 	if shouldBuildWorld then
@@ -216,12 +198,6 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 	local claimingByUserId: { [number]: boolean } = {}
 	local claimingByPlotId: { [string]: boolean } = {}
 	local lastEjectionNoticeAt: { [number]: number } = {}
-
-	-- Bounded FIFO queue of loaded players who arrived without an available plot.
-	local waitingQueue: { number } = {}
-	local waitingSet: { [number]: boolean } = {}
-	local persistenceAttempts: { [number]: number } = {}
-	local retryScheduled = false
 
 	-- Server-side friendship result cache keyed by (visitorUserId, ownerUserId)
 	local friendshipCache: { [string]: FriendshipCacheEntry } = {}
@@ -381,19 +357,15 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		return list
 	end
 
-	local function broadcastSnapshot()
+	local function syncWorldAndBroadcast(slot: PlotSlot)
+		if builtWorld ~= nil then
+			builtWorld:updatePlotVisuals(slot.definition.plotId, slot.ownerName, slot.accessMode)
+		end
 		local snapshot = getAllStatesInternal()
 		plotChangedSignal:Fire(snapshot)
 		if opts.onDirectoryChanged ~= nil then
 			opts.onDirectoryChanged(snapshot)
 		end
-	end
-
-	local function syncWorldAndBroadcast(slot: PlotSlot)
-		if builtWorld ~= nil then
-			builtWorld:updatePlotVisuals(slot.definition.plotId, slot.ownerName, slot.accessMode)
-		end
-		broadcastSnapshot()
 	end
 
 	local function notifyPlayer(player: Player, category: string, message: string)
@@ -405,66 +377,6 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 	local manager = {} :: PlotManager
 	manager.world = builtWorld
 	manager.PlotChanged = plotChangedSignal
-	manager.PlotAssigned = plotAssignedSignal
-	manager.canAssignPlot = opts.canAssignPlot
-	manager.beforePlotRelease = opts.beforePlotRelease
-
-	local function isPlotAssignableInternal(plotId: string): boolean
-		if serverQuarantinedPlots[plotId] then
-			return false
-		end
-		local guard = manager.canAssignPlot
-		if guard ~= nil and not guard(plotId) then
-			return false
-		end
-		return true
-	end
-
-	local function hasAssignableFreeSlot(): boolean
-		for _, slot in orderedSlots do
-			local id = slot.definition.plotId
-			if
-				slot.ownerUserId == nil
-				and not claimingByPlotId[id]
-				and isPlotAssignableInternal(id)
-			then
-				return true
-			end
-		end
-		return false
-	end
-
-	local function waitingPositionFor(userId: number): number?
-		for index, queuedUserId in waitingQueue do
-			if queuedUserId == userId then
-				return index
-			end
-		end
-		return nil
-	end
-
-	local function removeFromWaitingQueue(userId: number): boolean
-		if not waitingSet[userId] then
-			return false
-		end
-		waitingSet[userId] = nil
-		persistenceAttempts[userId] = nil
-		for index = #waitingQueue, 1, -1 do
-			if waitingQueue[index] == userId then
-				table.remove(waitingQueue, index)
-			end
-		end
-		return true
-	end
-
-	local function findLivePlayer(userId: number): Player?
-		for _, candidate in Players:GetPlayers() do
-			if candidate.UserId == userId and candidate.Parent == Players then
-				return candidate
-			end
-		end
-		return nil
-	end
 
 	local function warmOwnerAgainstActivePlayers(ownerUserId: number)
 		for _, otherPlayer in Players:GetPlayers() do
@@ -506,28 +418,10 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		_self: PlotManager,
 		player: Player
 	): PlotTypes.PlotDirectoryPayload
-		local userId = player.UserId
-		local assigned = plotIdByUserId[userId]
-		local waitingPos = waitingPositionFor(userId)
-		local arrivalState: PlotTypes.PlotArrivalState = "LOADING"
-		if assigned ~= nil then
-			arrivalState = "ASSIGNED"
-		elseif waitingPos ~= nil then
-			arrivalState = "WAITING_FOR_PLOT"
-		elseif not dataSvc.isLoaded(player) then
-			arrivalState = "PROFILE_UNAVAILABLE"
-		end
 		return {
 			plots = getAllStatesInternal(),
-			assignedPlotId = assigned,
-			arrivalState = arrivalState,
-			waitingPosition = waitingPos,
-			waitingCount = #waitingQueue,
+			assignedPlotId = plotIdByUserId[player.UserId],
 		}
-	end
-
-	function manager.isPlotAssignable(_self: PlotManager, plotId: string): boolean
-		return isPlotAssignableInternal(plotId)
 	end
 
 	function manager.getCachedFriendship(
@@ -701,10 +595,6 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 			if explicitSlot == nil then
 				return { ok = false, err = "invalid_plot" }
 			end
-			if not isPlotAssignableInternal(requestedPlotId) then
-				emitDiagnostic("plotQuarantineSkips")
-				return { ok = false, err = "plot_quarantined" }
-			end
 			if
 				explicitSlot.ownerUserId ~= nil
 				or claimingByPlotId[explicitSlot.definition.plotId]
@@ -720,18 +610,13 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 					prefSlot ~= nil
 					and prefSlot.ownerUserId == nil
 					and not claimingByPlotId[prefSlot.definition.plotId]
-					and isPlotAssignableInternal(prefSlot.definition.plotId)
 				then
 					chosenSlot = prefSlot
 				end
 			end
 			if chosenSlot == nil then
 				for _, slot in orderedSlots do
-					if
-						slot.ownerUserId == nil
-						and not claimingByPlotId[slot.definition.plotId]
-						and isPlotAssignableInternal(slot.definition.plotId)
-					then
+					if slot.ownerUserId == nil and not claimingByPlotId[slot.definition.plotId] then
 						chosenSlot = slot
 						break
 					end
@@ -783,10 +668,6 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		if chosenSlot.ownerUserId ~= nil then
 			return { ok = false, err = "plot_occupied" }
 		end
-		if not isPlotAssignableInternal(targetPlotId) then
-			emitDiagnostic("plotQuarantineSkips")
-			return { ok = false, err = "plot_quarantined" }
-		end
 
 		local claimTrove = managerTrove:Extend()
 		chosenSlot.ownerUserId = userId
@@ -794,7 +675,6 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		chosenSlot.accessMode = savedAccessMode
 		chosenSlot.claimTrove = claimTrove
 		plotIdByUserId[userId] = targetPlotId
-		removeFromWaitingQueue(userId)
 
 		syncWorldAndBroadcast(chosenSlot)
 
@@ -820,135 +700,20 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		}
 	end
 
-	local drainWaitingQueue: () -> ()
-	local scheduleQueueRetry: () -> ()
-
-	local function enqueueWaiting(player: Player)
-		local userId = player.UserId
-		if waitingSet[userId] or plotIdByUserId[userId] ~= nil then
-			return
-		end
-		waitingSet[userId] = true
-		table.insert(waitingQueue, userId)
-	end
-
-	scheduleQueueRetry = function()
-		if
-			retryScheduled
-			or isShuttingDown
-			or #waitingQueue == 0
-			or not hasAssignableFreeSlot()
-		then
-			return
-		end
-		retryScheduled = true
-		local epoch = lifecycleEpoch
-		task.delay(ARRIVAL_RETRY_DELAY_SECONDS, function()
-			if isShuttingDown or lifecycleEpoch ~= epoch then
-				return
-			end
-			retryScheduled = false
-			drainWaitingQueue()
-		end)
-	end
-
-	drainWaitingQueue = function()
-		if isShuttingDown then
-			return
-		end
-		local queueChanged = false
-		local budget = #waitingQueue
-		while budget > 0 and not isShuttingDown and hasAssignableFreeSlot() do
-			budget -= 1
-			local userId = table.remove(waitingQueue, 1)
-			if userId == nil then
-				break
-			end
-			queueChanged = true
-			local candidate = findLivePlayer(userId)
-			if
-				candidate == nil
-				or plotIdByUserId[userId] ~= nil
-				or not dataSvc.isLoaded(candidate)
-			then
-				waitingSet[userId] = nil
-				persistenceAttempts[userId] = nil
-				continue
-			end
-
-			local claimRes = manager:claimPlot(candidate, nil)
-			if claimRes.ok then
-				waitingSet[userId] = nil
-				persistenceAttempts[userId] = nil
-				emitDiagnostic("plotHandoffs")
-				plotAssignedSignal:Fire(candidate, claimRes.value.plotId, true)
-			elseif claimRes.err == "no_plots_available" or claimRes.err == "plot_quarantined" then
-				-- Another claim took the slot first; preserve queue spot without penalty.
-				persistenceAttempts[userId] = nil
-				table.insert(waitingQueue, userId)
-			else
-				local attempts = (persistenceAttempts[userId] or 0) + 1
-				persistenceAttempts[userId] = attempts
-				if attempts < MAX_ARRIVAL_PERSISTENCE_ATTEMPTS then
-					table.insert(waitingQueue, userId)
-				else
-					waitingSet[userId] = nil
-					persistenceAttempts[userId] = nil
-					warn(
-						string.format(
-							"[PlotService] Deferred plot claim retries exhausted for UserId %d (%s)",
-							userId,
-							tostring(claimRes.err)
-						)
-					)
-				end
-			end
-		end
-		if queueChanged then
-			broadcastSnapshot()
-		end
-		scheduleQueueRetry()
-	end
-
 	function manager.releasePlotForUserId(_self: PlotManager, userId: number): boolean
 		cleanupFriendshipCacheForUser(userId)
 		lastEjectionNoticeAt[userId] = nil
-		local removedFromQueue = removeFromWaitingQueue(userId)
 
 		local plotId = plotIdByUserId[userId]
 		if plotId == nil then
-			if removedFromQueue and not isShuttingDown then
-				broadcastSnapshot()
-			end
 			return false
-		end
-
-		local slot = slotsById[plotId]
-		if slot == nil then
-			plotIdByUserId[userId] = nil
-			return false
-		end
-
-		-- Stop dependent world sessions BEFORE ownership clears so cleanup checks
-		-- (and any resulting plot quarantine) run while ownership still verifies.
-		local beforeRelease = manager.beforePlotRelease
-		if beforeRelease ~= nil then
-			local okHook, hookErr = pcall(function(): any
-				beforeRelease(userId)
-				return nil
-			end)
-			if not okHook then
-				warn(
-					string.format(
-						"[PlotService] beforePlotRelease failed for UserId %d: %s",
-						userId,
-						tostring(hookErr)
-					)
-				)
-			end
 		end
 
 		plotIdByUserId[userId] = nil
+		local slot = slotsById[plotId]
+		if slot == nil then
+			return false
+		end
 
 		if slot.claimTrove ~= nil then
 			local troveToClean = slot.claimTrove
@@ -962,7 +727,6 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 
 		if not isShuttingDown then
 			syncWorldAndBroadcast(slot)
-			drainWaitingQueue()
 		end
 
 		return true
@@ -1122,50 +886,7 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 		if not dataSvc.isLoaded(player) then
 			return
 		end
-		local claimRes = self:claimPlot(player, nil)
-		if claimRes.ok then
-			return
-		end
-		local errCode = tostring(claimRes.err)
-		if
-			errCode ~= "no_plots_available"
-			and string.sub(errCode, 1, 19) ~= "persistence_failed:"
-		then
-			return
-		end
-
-		emitDiagnostic("plotDegradedArrivals")
-		enqueueWaiting(player)
-		if string.sub(errCode, 1, 19) == "persistence_failed:" then
-			persistenceAttempts[player.UserId] = 1
-		end
-		local position = waitingPositionFor(player.UserId) or #waitingQueue
-		if errCode == "no_plots_available" then
-			notifyPlayer(
-				player,
-				"plot_waiting",
-				string.format(
-					"All %d city plots are occupied (queue #%d). Explore the Hub or visit public plots — yours is reserved automatically when one frees up.",
-					PlotTypes.MAX_PLOTS,
-					position
-				)
-			)
-		else
-			warn(
-				string.format(
-					"[PlotService] Arrival plot persistence delayed for UserId %d: %s",
-					player.UserId,
-					errCode
-				)
-			)
-			notifyPlayer(
-				player,
-				"plot_waiting",
-				"Plot assignment was briefly delayed while saving. Retrying automatically — your city data is safe."
-			)
-		end
-		broadcastSnapshot()
-		scheduleQueueRetry()
+		self:claimPlot(player, nil)
 	end
 
 	function manager.onPlayerRemoving(self: PlotManager, player: Player)
@@ -1178,10 +899,6 @@ function PlotService.createManager(options: PlotControllerOptions?): PlotManager
 			return
 		end
 		isShuttingDown = true
-		lifecycleEpoch += 1
-		table.clear(waitingQueue)
-		table.clear(waitingSet)
-		table.clear(persistenceAttempts)
 
 		local activeUserIds: { number } = {}
 		for userId in plotIdByUserId do
@@ -1275,16 +992,6 @@ end
 function PlotService.getLiveManager(): PlotManager
 	assert(liveManager ~= nil, "[PlotService] Live manager not initialized")
 	return liveManager
-end
-
-function PlotService.quarantinePlot(plotId: string)
-	if type(plotId) == "string" and #plotId > 0 then
-		serverQuarantinedPlots[plotId] = true
-	end
-end
-
-function PlotService.isPlotQuarantined(plotId: string): boolean
-	return serverQuarantinedPlots[plotId] == true
 end
 
 return PlotService

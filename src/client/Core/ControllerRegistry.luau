@@ -66,10 +66,7 @@ function ControllerRegistry.create(): Registry
 		for _, ctrl in ordered do
 			local initFn = ctrl.Init
 			if initFn ~= nil then
-				local ok, err = pcall(function(): any
-					initFn(ctrl)
-					return nil
-				end)
+				local ok, err = pcall(initFn, ctrl)
 				if not ok then
 					error(
 						string.format(
@@ -90,10 +87,7 @@ function ControllerRegistry.create(): Registry
 			if startFn ~= nil then
 				local target = ctrl
 				task.spawn(function()
-					local ok, err = pcall(function(): any
-						startFn(target)
-						return nil
-					end)
+					local ok, err = pcall(startFn, target)
 					if not ok then
 						warn(
 							string.format(

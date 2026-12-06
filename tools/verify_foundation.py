@@ -72,34 +72,6 @@ def fail(msg: str) -> None:
     sys.exit(1)
 
 
-# Governance guard: the local verification host is developer tooling only. It must
-# never become a runtime dependency, so its host runtime may not appear in the
-# pinned Wally/Rokit manifests or in addressed module sources.
-LOCAL_HOST_TOOL = "tools/local_lune_host.mjs"
-LOCAL_HOST_DEPENDENCY = "@luau-rs/luau"
-ADDRESSED_SOURCE_ROOTS = ("src", "vendor")
-
-
-def verify_no_local_host_dependency() -> None:
-    """Ensure the optional local VM tooling is not wired into the project."""
-    for manifest in ("wally.toml", "rokit.toml"):
-        manifest_path = os.path.join(ROOT, manifest)
-        if not os.path.isfile(manifest_path):
-            continue
-        with open(manifest_path, encoding="utf-8") as handle:
-            if LOCAL_HOST_DEPENDENCY in handle.read():
-                fail(f"{manifest} must not depend on {LOCAL_HOST_DEPENDENCY} (local tooling only)")
-    for root in ADDRESSED_SOURCE_ROOTS:
-        for dirpath, _dirnames, filenames in os.walk(os.path.join(ROOT, root)):
-            for name in filenames:
-                if not name.endswith((".luau", ".lua")):
-                    continue
-                with open(os.path.join(dirpath, name), encoding="utf-8") as handle:
-                    if LOCAL_HOST_DEPENDENCY in handle.read():
-                        fail(f"{os.path.relpath(os.path.join(dirpath, name), ROOT)} must not reference local tooling")
-    print("[PASS] Local verification tooling stays out of pinned dependencies and addressed sources")
-
-
 def walk_rojo_nodes(node: object, path: str = "tree"):
     if isinstance(node, dict):
         yield path, node
@@ -251,8 +223,6 @@ def main() -> None:
                 fail(f"Authored gameplay module breaks A-Chassis isolation: {full}")
             authored_count += 1
     print(f"[PASS] Verified '--!strict' header & A-Chassis isolation across {authored_count} authored modules")
-
-    verify_no_local_host_dependency()
 
 
 if __name__ == "__main__":

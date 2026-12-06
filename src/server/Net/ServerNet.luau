@@ -58,10 +58,7 @@ function ServerNet.createDispatcher(config: DispatcherConfig?): Dispatcher
 	local cfg: DispatcherConfig = config or {}
 	local endpoints: Contract.EndpointMap = cfg.endpoints or Contract.Endpoints
 	local limiter = RateLimiter.new(cfg.clock)
-	local warnFn: (string) -> () = cfg.onSecurityWarning
-		or function(message: string)
-			warn(message)
-		end
+	local warnFn = cfg.onSecurityWarning or warn
 
 	local eventHandlers: { [string]: EventHandler } = {}
 	local functionHandlers: { [string]: FunctionHandler } = {}
@@ -319,7 +316,7 @@ function ServerNet.fireClient(name: string, player: Player, ...: any)
 		string.format("[ServerNet] '%s' is not a ServerToClient RemoteEvent", name)
 	)
 	local remote = remoteEvents[name]
-	assert(remote, "[ServerNet] ServerNet.init() must run before fireClient")
+	assert(remote ~= nil, "[ServerNet] ServerNet.init() must run before fireClient")
 	remote:FireClient(player, ...)
 end
 
@@ -330,7 +327,7 @@ function ServerNet.fireAllClients(name: string, ...: any)
 		string.format("[ServerNet] '%s' is not a ServerToClient RemoteEvent", name)
 	)
 	local remote = remoteEvents[name]
-	assert(remote, "[ServerNet] ServerNet.init() must run before fireAllClients")
+	assert(remote ~= nil, "[ServerNet] ServerNet.init() must run before fireAllClients")
 	remote:FireAllClients(...)
 end
 

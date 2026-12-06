@@ -112,10 +112,7 @@ function ProfileMigrations.migrateAndValidate(
 		end
 
 		local nextVersion = currentVersion + 1
-		local stepOk, stepErr = pcall(function(): any
-			stepFn(draft)
-			return nil
-		end)
+		local stepOk, stepErr = pcall(stepFn, draft)
 		if not stepOk then
 			return {
 				ok = false,
