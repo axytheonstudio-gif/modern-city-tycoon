@@ -1,7 +1,7 @@
 # AXYTHEON — MODERN CITY TYCOON
 ## Phase 3 Architecture Proposal & Decision Record
 
-**Status:** For review — nothing approved, nothing implemented
+**Status:** **D1 + D2 (Option A) APPROVED (2026-12-05)** and implemented as fail-closed scaffolding in Phase 3A (`docs/PHASE_3A_COMPLETION_REPORT.md`, `44487a6`). **D3–D10 remain undecided** pending Friday + owner review of `docs/PHASE_3_BALANCE_SHEET_DRAFT.md`. Production economy remains disabled (`economyEnabled = false`, all costs `nil`).
 **Baseline:** `arena/30408ded-modern-city-tycoon` @ `609dc83db99a65e551405eb4dcaf67c5b70737f8`
 **Supersedes:** §4 and §11 of `docs/PHASE_3_PLANNING_REPORT.md` (module table and decision list), which were too thin to approve against
 **Verification:** direct static inspection of the baseline. No Studio, mobile, multi-client, or live-DataStore testing was performed and none is claimed.
@@ -275,7 +275,7 @@ Each is stated with what it actually controls, the options, my recommendation, a
 
 ---
 
-### D1 — Is this document the "approved transaction design"?
+### D1 — Is this document the "approved transaction design"? — ✅ APPROVED (2026-12-05)
 
 **Controls:** whether Phase 3B may start at all. Your constraint forbids activating currency without an approved transaction design.
 
@@ -287,7 +287,7 @@ Each is stated with what it actually controls, the options, my recommendation, a
 
 ---
 
-### D2 — How do undo/redo interact with money?
+### D2 — How do undo/redo interact with money? — ✅ APPROVED: Option A (2026-12-05)
 
 **Controls:** the single largest exploit surface. This is where my earlier report was wrong, and I want to flag it explicitly.
 
@@ -371,7 +371,7 @@ There are two coherent models. Only one preserves Phase 2.1 intact.
 
 ---
 
-### D7 — Is the 8-plot ceiling acceptable for Phase 3?
+### D7 — Is the 8-plot ceiling acceptable for Phase 3? — Implemented in Milestone 1 (awaiting sign-off)
 
 **Controls:** whether 3A ships degraded-arrival or a larger world.
 
@@ -425,21 +425,19 @@ The result shape of five existing endpoints changes (added `wallet`). That is a 
 
 ## 10. Review Checklist
 
-Approve or amend each. Nothing proceeds until D1 and D2 are settled; the rest can be decided later in 3B without blocking 3A.
+D1 and D2 were approved by the owner on 2026-12-05 and shipped in Phase 3A (`44487a6`, CI green). D3–D10 now have concrete numbers in **`docs/PHASE_3_BALANCE_SHEET_DRAFT.md` §6** for Friday review and one-shot owner approval.
 
-| # | Decision | Recommendation | Your call |
+| # | Decision | Recommendation | Owner call |
 | --- | --- | --- | --- |
-| D1 | Approve this as the transaction design | **Approve** | ☐ |
-| D2 | Undo/redo ↔ money | **A — mirrored `cashDelta`** | ☐ |
-| D3 | Refund ratio | **50 %, rounded down** | ☐ |
-| D4 | Offline income | **Online only** | ☐ |
-| D5 | Income model | **Per-building × category** | ☐ |
-| D6 | Currency | **Integer, bounded, `STARTING_CASH` const** | ☐ |
-| D7 | 8-plot ceiling | **Keep 8 + degraded arrival** | ☐ |
-| D8 | Vehicles | **Defer to Phase 4** | ☐ |
-| D9 | Robux monetisation | **Not in Phase 3** | ☐ |
-| D10 | Protocol bump | **Yes → `0.5.0-phase3`** | ☐ |
+| D1 | Approve this as the transaction design | **Approve** | ✅ **Approved 2026-12-05** |
+| D2 | Undo/redo ↔ money | **A — mirrored `cashDelta`** | ✅ **Approved Option A 2026-12-05** |
+| D3 | Refund ratio | **50 %, rounded down** | ⏳ Pending (Balance sheet §6) |
+| D4 | Offline income | **Online only (5 s integer-exact tick)** | ⏳ Pending (Balance sheet §6) |
+| D5 | Income model | **Per-building × category; `MAX_CITY_INCOME = $1,500/min`** *(revised from $600 — see balance sheet §3)* | ⏳ Pending (Balance sheet §6) |
+| D6 | Currency | **Integer; `STARTING_CASH = $1,000`; `MAX_CASH = $999,999,999`** | ⏳ Pending (Balance sheet §6) |
+| D7 | 8-plot ceiling | **Keep 8 + degraded arrival** (built in M1) | ⏳ Pending (Balance sheet §6) |
+| D8 | Vehicles | **Defer to Phase 4** | ⏳ Pending (Balance sheet §6) |
+| D9 | Robux monetisation | **Not in Phase 3** | ⏳ Pending (Balance sheet §6) |
+| D10 | Protocol bump | **Yes → `0.5.0-phase3` when economy goes live in 3B** | ⏳ Pending (Balance sheet §6) |
 
-**If everything above is approved as recommended**, Phase 3A can begin immediately (it is unblocked by any of these), and Phase 3B can begin at milestone B1.
-
-**No source code was modified, no branch or commit created, no pull request touched, and nothing published.**
+Phase 3B (live income, XP/unlocks, HUD economy surfaces, protocol bump, enabling costs) remains **blocked** until Friday reviews the balance sheet and the owner signs off D3–D10. Nothing has been merged to `main` or published to Roblox.
