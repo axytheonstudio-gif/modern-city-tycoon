@@ -564,9 +564,7 @@ function BuildingHud.mount(playerGui: Instance, callbacks: Callbacks): any
 			economyFrame.Visible = true
 			subtitle.Text = "Cash purchases · 50% floor demolition refund"
 		end
-		if toast ~= nil then
-			toast.Position = UDim2.new(0.5, 0, 0, if economyFrame.Visible then 64 else 8)
-		end
+		toast.Position = UDim2.new(0.5, 0, 0, if economyFrame.Visible then 64 else 8)
 	end
 	function hud.isEconomyVisible(_self: any): boolean
 		return economyFrame.Visible
