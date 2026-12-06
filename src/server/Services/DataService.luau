@@ -40,8 +40,11 @@ local DataService = {
 	ProfileReleasing = Signal.new(),
 }
 
+local SAVE_REQUEST_DELAY_SECONDS = 2.0
+
 local store: any = nil
 local sessions: { [Player]: LoadedSession } = {}
+local saveScheduled: { [Player]: boolean } = {}
 
 local function keyForUserId(userId: number): string
 	return string.format("Player_%d", userId)
@@ -112,6 +115,7 @@ function DataService:OnPlayerAdded(player: Player)
 	sessions[player] = session
 
 	profile.OnSessionEnd:Connect(function()
+		saveScheduled[player] = nil
 		if sessions[player] == session then
 			DataService.ProfileReleasing:Fire(player)
 			sessions[player] = nil
@@ -125,12 +129,53 @@ function DataService:OnPlayerAdded(player: Player)
 end
 
 function DataService:OnPlayerRemoving(player: Player)
+	saveScheduled[player] = nil
 	local session = sessions[player]
 	if session ~= nil then
 		DataService.ProfileReleasing:Fire(player)
 		sessions[player] = nil
 		session.rawProfile:EndSession()
 	end
+end
+
+--[[
+	Requests a deferred ProfileStore save outside any `mutate` callback (P3).
+	ProfileStore `Profile:Save()` spawns `SaveProfileAsync` internally; we coalesce
+	bursts per player and verify the session is still the active one before saving.
+	Returns false when coalesced or when no active session exists.
+]]
+function DataService.requestSave(player: Player): boolean
+	local session = sessions[player]
+	if session == nil or not session.rawProfile:IsActive() then
+		saveScheduled[player] = nil
+		return false
+	end
+	if saveScheduled[player] then
+		return false
+	end
+	saveScheduled[player] = true
+	task.delay(SAVE_REQUEST_DELAY_SECONDS, function()
+		saveScheduled[player] = nil
+		if sessions[player] ~= session or not session.rawProfile:IsActive() then
+			return
+		end
+		TelemetryService.increment("profileSaveRequests")
+		local ok, saveErr = pcall(function(): any
+			session.rawProfile:Save()
+			return nil
+		end)
+		if not ok then
+			TelemetryService.increment("profileSaveFailures")
+			warn(
+				string.format(
+					"[DataService] Deferred save failed for UserId %d: %s",
+					player.UserId,
+					tostring(saveErr)
+				)
+			)
+		end
+	end)
+	return true
 end
 
 function DataService.isLoaded(player: Player): boolean

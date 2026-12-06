@@ -37,9 +37,10 @@ function BuildingService:Init()
 		dataService = DataService,
 		plotManager = plots,
 		renderer = BuildingRenderer.create(world.plotRefs),
-		-- This prototype explicitly disables costs. No priced blueprint is accepted;
-		-- enabling an economy requires an approved transaction implementation.
+		-- Production economy stays disabled until D3-D10 & the balance sheet are
+		-- owner-approved: no policy is injected, so all catalog defs stay unpriced.
 		economyEnabled = false,
+		requestSave = DataService.requestSave,
 		onDiagnostic = TelemetryService.increment,
 		onPlotQuarantined = PlotService.quarantinePlot,
 	})

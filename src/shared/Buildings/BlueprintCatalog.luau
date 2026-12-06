@@ -14,10 +14,13 @@ export type Blueprint = {
 	startsUnlocked: boolean,
 	maxCount: number,
 	cost: number?,
+	incomePerMinute: number?,
 	maxTier: number,
 }
 
 local Catalog = {}
+-- Structural validator ceiling only; actual per-blueprint rates await owner approval.
+Catalog.MAX_INCOME_PER_MINUTE = 1000000
 local CATEGORIES: { [string]: boolean } = {
 	Residential = true,
 	Commercial = true,
@@ -72,6 +75,12 @@ function Catalog.validate(def: any): (boolean, string?)
 	end
 	if def.cost ~= nil and not whole(def.cost, 0, 9007199254740991) then
 		return false, "invalid_cost"
+	end
+	if
+		def.incomePerMinute ~= nil
+		and not whole(def.incomePerMinute, 0, Catalog.MAX_INCOME_PER_MINUTE)
+	then
+		return false, "invalid_income"
 	end
 	return true, nil
 end

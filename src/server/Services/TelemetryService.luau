@@ -30,6 +30,8 @@ local COUNTER_ORDER: { string } = {
 	"plotQuarantineSkips",
 	"profileMutationFailures",
 	"profileSchemaRejections",
+	"profileSaveRequests",
+	"profileSaveFailures",
 	"buildingQuarantines",
 	"buildingRestoreFailures",
 	"netAccepted",

@@ -28,6 +28,9 @@ export type Operation = {
 	x: number?,
 	z: number?,
 	r: number?,
+	-- D2 Option A (owner-approved 2026-12-05): exact wallet change committed by
+	-- this operation (negative = spent, positive = received; nil/0 = non-economic).
+	cashDelta: number?,
 }
 
 export type History = {
@@ -69,6 +72,20 @@ export type Eviction = {
 }
 
 function BuildHistory.record(history: History, operation: Operation): Eviction
+	local delta = operation.cashDelta
+	if delta ~= nil then
+		assert(
+			delta == delta
+				and delta ~= math.huge
+				and delta ~= -math.huge
+				and delta == math.floor(delta)
+				and math.abs(delta) <= 9007199254740991,
+			"invalid cashDelta"
+		)
+		if delta == 0 then
+			operation.cashDelta = nil
+		end
+	end
 	local discarded = {}
 	-- The redo branch dies here, oldest first for deterministic cleanup order.
 	for _, entry in history.redoStack do
@@ -137,8 +154,16 @@ end
 -- The inverse of an operation, expressed as a normal operation record.
 -- "place" becomes "remove", "remove" becomes "place", "move" swaps its endpoints.
 function BuildHistory.inverse(operation: Operation): Operation
+	local delta = operation.cashDelta
+	local mirrored: number? = if delta ~= nil and delta ~= 0 then -delta else nil
 	if operation.kind == "place" then
-		return { kind = "remove", uid = operation.uid, id = operation.id, tier = operation.tier }
+		return {
+			kind = "remove",
+			uid = operation.uid,
+			id = operation.id,
+			tier = operation.tier,
+			cashDelta = mirrored,
+		}
 	elseif operation.kind == "remove" then
 		return {
 			kind = "place",
@@ -148,6 +173,7 @@ function BuildHistory.inverse(operation: Operation): Operation
 			x = operation.x,
 			z = operation.z,
 			r = operation.r,
+			cashDelta = mirrored,
 		}
 	end
 	return {
@@ -161,6 +187,7 @@ function BuildHistory.inverse(operation: Operation): Operation
 		x = operation.fromX,
 		z = operation.fromZ,
 		r = operation.fromR,
+		cashDelta = mirrored,
 	}
 end
 

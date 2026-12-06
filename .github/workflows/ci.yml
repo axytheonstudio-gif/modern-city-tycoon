@@ -42,6 +42,7 @@ jobs:
             src/shared/Buildings \
             src/shared/Core \
             src/shared/Data \
+            src/shared/Economy \
             src/shared/Net \
             src/shared/Plots \
             src/shared/Security \

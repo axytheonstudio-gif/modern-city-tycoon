@@ -33,14 +33,27 @@ export type OwnedVehicleRecord = {
 	cosmeticWrapId: string?,
 }
 
+export type WalletLedgerEntry = {
+	amount: number,
+	reason: string,
+	timestamp: number,
+	balanceAfter: number,
+}
+
 export type WalletData = {
 	cash: number,
 	lifetimeCashEarned: number,
+	ledger: { WalletLedgerEntry },
+}
+
+export type EconomyData = {
+	fractionalCarry: number,
 }
 
 export type ProgressionData = {
 	level: number,
 	xp: number,
+	xpTotal: number,
 	unlockedBlueprints: { [string]: boolean },
 	completedMilestones: { [string]: number },
 }
@@ -69,6 +82,7 @@ export type PlayerSettingsData = {
 export type PlayerProfileData = {
 	schemaVersion: number,
 	wallet: WalletData,
+	economy: EconomyData,
 	progression: ProgressionData,
 	cityLayout: CityLayoutData,
 	garage: GarageData,
@@ -87,18 +101,27 @@ export type ClientProfileSnapshot = {
 	settings: PlayerSettingsData,
 }
 
+-- Version stays 2 while additive Phase 3A fields are reconciled automatically on
+-- load (Proposal C2). Bumping to 3 during a rolling deploy would make older live
+-- servers reject newer profiles via `future_schema_version` while economy is off.
 local CURRENT_SCHEMA_VERSION = 2
 local MAX_PROCESSED_RECEIPTS = 200
+local MAX_LEDGER_ENTRIES = 100
 
 local DEFAULT_TEMPLATE: PlayerProfileData = {
 	schemaVersion = CURRENT_SCHEMA_VERSION,
 	wallet = {
 		cash = 0,
 		lifetimeCashEarned = 0,
+		ledger = {},
+	},
+	economy = {
+		fractionalCarry = 0,
 	},
 	progression = {
 		level = 1,
 		xp = 0,
+		xpTotal = 0,
 		unlockedBlueprints = {},
 		completedMilestones = {},
 	},
@@ -129,6 +152,8 @@ local accessModeValidator = Validators.plotAccessMode()
 local cellValidator = Validators.cellCoord(1000)
 local quarterTurnValidator = Validators.quarterTurn()
 local idValidator = Validators.identifier(64)
+local ledgerReasonValidator = Validators.boundedString(1, 64)
+local signedSafeInt = Validators.safeInteger(nil, nil)
 
 local function isContiguousArray(tbl: { [any]: any }): boolean
 	local count = 0
@@ -191,6 +216,7 @@ local ProfileSchema = {}
 
 ProfileSchema.CURRENT_SCHEMA_VERSION = CURRENT_SCHEMA_VERSION
 ProfileSchema.MAX_PROCESSED_RECEIPTS = MAX_PROCESSED_RECEIPTS
+ProfileSchema.MAX_LEDGER_ENTRIES = MAX_LEDGER_ENTRIES
 
 function ProfileSchema.createDefault(): PlayerProfileData
 	return TableUtil.Copy(DEFAULT_TEMPLATE, true)
@@ -219,6 +245,59 @@ function ProfileSchema.reconcile(candidate: { [string]: any }): PlayerProfileDat
 	return (cloned :: any) :: PlayerProfileData
 end
 
+local function validateWallet(wallet: any): (boolean, string?)
+	if not t.table(wallet) then
+		return false, "missing wallet table"
+	end
+	if not nonNegativeSafeInt(wallet.cash) then
+		return false, "wallet.cash must be a non-negative integer"
+	end
+	if not nonNegativeSafeInt(wallet.lifetimeCashEarned) then
+		return false, "wallet.lifetimeCashEarned must be a non-negative integer"
+	end
+	local ledger = wallet.ledger
+	if not t.table(ledger) or not isContiguousArray(ledger) then
+		return false, "wallet.ledger must be a contiguous array"
+	end
+	if #ledger > MAX_LEDGER_ENTRIES then
+		return false, "wallet.ledger exceeds cap"
+	end
+	for _, entry in ledger do
+		if not t.table(entry) then
+			return false, "ledger entry must be a table"
+		end
+		if not signedSafeInt(entry.amount) or entry.amount == 0 then
+			return false, "ledger amount must be a non-zero safe integer"
+		end
+		if not ledgerReasonValidator(entry.reason) then
+			return false, "ledger reason invalid"
+		end
+		if not nonNegativeSafeInt(entry.timestamp) then
+			return false, "ledger timestamp invalid"
+		end
+		if not nonNegativeSafeInt(entry.balanceAfter) then
+			return false, "ledger balanceAfter invalid"
+		end
+	end
+	return true, nil
+end
+
+local function validateProgressionScalars(prog: any): (boolean, string?)
+	if not t.table(prog) then
+		return false, "missing progression table"
+	end
+	if not positiveSafeInt(prog.level) then
+		return false, "progression.level must be >= 1"
+	end
+	if not nonNegativeSafeInt(prog.xp) then
+		return false, "progression.xp must be >= 0"
+	end
+	if not nonNegativeSafeInt(prog.xpTotal) then
+		return false, "progression.xpTotal must be >= 0"
+	end
+	return true, nil
+end
+
 function ProfileSchema.validate(candidate: any): (boolean, string?)
 	if not t.table(candidate) then
 		return false, "profile root must be a table"
@@ -229,28 +308,23 @@ function ProfileSchema.validate(candidate: any): (boolean, string?)
 		return false, "invalid schemaVersion"
 	end
 
-	-- Wallet
-	local wallet = candidate.wallet
-	if not t.table(wallet) then
-		return false, "missing wallet table"
+	-- Wallet (includes bounded Phase 3A ledger)
+	local walletOk, walletErr = validateWallet(candidate.wallet)
+	if not walletOk then
+		return false, walletErr
 	end
-	if not nonNegativeSafeInt(wallet.cash) then
-		return false, "wallet.cash must be a non-negative integer"
-	end
-	if not nonNegativeSafeInt(wallet.lifetimeCashEarned) then
-		return false, "wallet.lifetimeCashEarned must be a non-negative integer"
+
+	-- Economy (server-only accrual state; Phase 3A keeps fractionalCarry integer 0)
+	local economy = candidate.economy
+	if not t.table(economy) or not nonNegativeSafeInt(economy.fractionalCarry) then
+		return false, "economy.fractionalCarry must be a non-negative integer"
 	end
 
 	-- Progression
 	local prog = candidate.progression
-	if not t.table(prog) then
-		return false, "missing progression table"
-	end
-	if not positiveSafeInt(prog.level) then
-		return false, "progression.level must be >= 1"
-	end
-	if not nonNegativeSafeInt(prog.xp) then
-		return false, "progression.xp must be >= 0"
+	local progOk, progErr = validateProgressionScalars(prog)
+	if not progOk then
+		return false, progErr
 	end
 	if not t.table(prog.unlockedBlueprints) then
 		return false, "progression.unlockedBlueprints must be a table"
@@ -368,22 +442,16 @@ function ProfileSchema.validateClientSnapshot(candidate: any): boolean
 	if not Validators.safeInteger(1, CURRENT_SCHEMA_VERSION)(candidate.schemaVersion) then
 		return false
 	end
-	local wallet = candidate.wallet
-	if
-		not t.table(wallet)
-		or not nonNegativeSafeInt(wallet.cash)
-		or not nonNegativeSafeInt(wallet.lifetimeCashEarned)
-	then
+	local walletOk = validateWallet(candidate.wallet)
+	if not walletOk then
 		return false
 	end
 	local prog = candidate.progression
-	if
-		not t.table(prog)
-		or not positiveSafeInt(prog.level)
-		or not nonNegativeSafeInt(prog.xp)
-		or not t.table(prog.unlockedBlueprints)
-		or not t.table(prog.completedMilestones)
-	then
+	local progOk = validateProgressionScalars(prog)
+	if not progOk then
+		return false
+	end
+	if not t.table(prog.unlockedBlueprints) or not t.table(prog.completedMilestones) then
 		return false
 	end
 	for bpId, unlocked in prog.unlockedBlueprints do

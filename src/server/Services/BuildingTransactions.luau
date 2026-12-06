@@ -6,6 +6,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local BuildHistory = require(Shared.Buildings.BuildHistory)
 local Catalog = require(Shared.Buildings.BlueprintCatalog)
+local EconomyRules = require(Shared.Economy.EconomyRules)
+local EconomyService = require(script.Parent.EconomyService)
 local MovePlan = require(Shared.Buildings.MovePlan)
 local PlacementPlan = require(Shared.Buildings.PlacementPlan)
 
@@ -24,9 +26,14 @@ export type Options = {
 	dataService: any,
 	plotManager: any,
 	renderer: Renderer,
-	-- Explicit temporary economy switch. True is not supported until an approved
-	-- transaction interface exists; do not silently treat an unset price as zero.
+	-- Economy remains disabled in production until D3-D10 are owner-approved.
+	-- When true, a valid `economy` policy MUST also be injected or every economic
+	-- entry point fails closed with `economy_unavailable`.
 	economyEnabled: boolean,
+	economy: EconomyRules.TransactionPolicy?,
+	-- Non-yielding post-commit save hook (DataService.requestSave compatible).
+	-- Invoked ONLY after `data.mutate` commits a non-zero wallet delta.
+	requestSave: ((player: Player) -> any)?,
 	clock: (() -> number)?, -- Monotonic clock, injectable for deterministic tests.
 	-- Optional server-lifetime diagnostics (TelemetryService.increment compatible).
 	onDiagnostic: ((event: string) -> ())?,
@@ -78,6 +85,54 @@ function BuildingTransactions.create(options: Options): any
 	local quarantinedPlots: { [string]: boolean } = {}
 	local onDiagnostic = options.onDiagnostic
 	local onPlotQuarantined = options.onPlotQuarantined
+	local requestSave = options.requestSave
+
+	-- Validate and defensively freeze the injected policy once at coordinator creation
+	-- so caller-side table mutations can never alter prices/caps mid-session.
+	local validatedPolicy: EconomyRules.TransactionPolicy? = nil
+	do
+		local rawPolicy: any = options.economy
+		if options.economyEnabled == true and EconomyRules.isValidPolicy(rawPolicy) then
+			local overrides: { [string]: number } = {}
+			if rawPolicy.priceOverrides ~= nil then
+				for key, price in rawPolicy.priceOverrides do
+					overrides[key] = price
+				end
+			end
+			validatedPolicy = table.freeze({
+				refundRatio = rawPolicy.refundRatio,
+				maxCash = rawPolicy.maxCash,
+				priceOverrides = table.freeze(overrides),
+			})
+		end
+	end
+	-- Single-assignment binding so Luau narrows `activePolicy ~= nil` inside closures.
+	local activePolicy: EconomyRules.TransactionPolicy? = validatedPolicy
+
+	-- P3 durability hook: strictly outside any `data.mutate` callback and after the
+	-- per-player `busy` lock is released. Save failures never roll back a commit.
+	local function requestDeferredSave(player: Player, cashDelta: number?)
+		if requestSave == nil or cashDelta == nil or cashDelta == 0 then
+			return
+		end
+		local ok, saveErr = pcall(function(): any
+			requestSave(player)
+			return nil
+		end)
+		if not ok then
+			warn("[BuildingTransactions] requestSave failed: " .. tostring(saveErr))
+			if onDiagnostic ~= nil then
+				onDiagnostic("profileSaveFailures")
+			end
+		end
+	end
+
+	local function walletFromResult(result: any): any
+		if type(result) == "table" and type(result.value) == "table" then
+			return result.value.wallet
+		end
+		return nil
+	end
 	local function markQuarantined(plotId: string)
 		if quarantinedPlots[plotId] then
 			return
@@ -423,6 +478,7 @@ function BuildingTransactions.create(options: Options): any
 				plotId = session.plotId,
 				cityLayout = snapshot.cityLayout,
 				unlockedBlueprints = snapshot.progression.unlockedBlueprints,
+				wallet = snapshot.wallet,
 				-- Server-owned history state. The client renders these counts and
 				-- echoes `sequence` back, but never decides what an undo targets.
 				history = BuildHistory.describe(session.history),
@@ -450,10 +506,35 @@ function BuildingTransactions.create(options: Options): any
 			return { ok = false, err = why }
 		end
 		local definition = Catalog.get(record.id)
-		-- Never ignore a configured price. There is no approved transaction API yet.
-		if options.economyEnabled or definition == nil or definition.cost ~= nil then
+		if definition == nil then
 			return { ok = false, err = "economy_unavailable" }
 		end
+		local placePrice: number? = nil
+		if activePolicy ~= nil then
+			placePrice = EconomyRules.priceOf(definition, activePolicy.priceOverrides)
+			if placePrice == nil then
+				-- Unpriced blueprints are never silently treated as free.
+				return { ok = false, err = "economy_unavailable" }
+			end
+			-- Early affordability check BEFORE staging any model or opening a mutation.
+			-- Re-verified authoritatively against the fresh draft inside `mutate`.
+			local wallet = snapshot.wallet
+			if
+				placePrice > 0
+				and (
+					type(wallet) ~= "table"
+					or type(wallet.cash) ~= "number"
+					or wallet.cash < placePrice
+				)
+			then
+				return { ok = false, err = "insufficient_funds" }
+			end
+		elseif options.economyEnabled or definition.cost ~= nil then
+			return { ok = false, err = "economy_unavailable" }
+		end
+		local placeDelta: number? = if placePrice ~= nil and placePrice > 0
+			then -placePrice
+			else nil
 		busy[player] = true
 		local prepareOk, model = pcall(function()
 			return renderer:prepare(session.plotId, record)
@@ -473,6 +554,18 @@ function BuildingTransactions.create(options: Options): any
 				if fresh == nil or fresh.uid ~= record.uid then
 					domainErr = freshErr or "layout_changed"
 					error(domainErr)
+				end
+				if placePrice ~= nil and placePrice > 0 then
+					local paid, payErr = EconomyService.debit(
+						draft,
+						placePrice,
+						"place:" .. record.id,
+						if activePolicy ~= nil then activePolicy.maxCash else nil
+					)
+					if not paid then
+						domainErr = payErr
+						error(domainErr)
+					end
 				end
 				table.insert(draft.cityLayout.pieces, fresh)
 				draft.cityLayout.nextUid = fresh.uid + 1
@@ -505,14 +598,24 @@ function BuildingTransactions.create(options: Options): any
 			x = record.x,
 			z = record.z,
 			r = record.r,
+			cashDelta = placeDelta,
 		})
 		busy[player] = nil
+		-- The profile committed (including any debit): request durability outside mutate
+		-- even if a subsequent world-model cleanup quarantines the plot.
+		requestDeferredSave(player, placeDelta)
 		-- The new action killed any redo branch; release what it was holding.
 		if not releaseDiscardedModels(session, evicted.discarded) then
 			markQuarantined(session.plotId)
 			return { ok = false, err = "restore_cleanup_failed" }
 		end
-		return { ok = true, value = record, history = BuildHistory.describe(session.history) }
+		return {
+			ok = true,
+			value = record,
+			cashDelta = placeDelta,
+			wallet = walletFromResult(result),
+			history = BuildHistory.describe(session.history),
+		}
 	end
 
 	function coordinator.remove(_self: any, player: Player, uid: any): any
@@ -539,6 +642,42 @@ function BuildingTransactions.create(options: Options): any
 		if model == nil then
 			return { ok = false, err = "not_found" }
 		end
+		local snapshot = data.getSnapshot(player)
+		if snapshot == nil then
+			return { ok = false, err = "profile_not_loaded" }
+		end
+		local existingPiece: any = nil
+		for _, piece in snapshot.cityLayout.pieces do
+			if piece.uid == uid then
+				existingPiece = piece
+				break
+			end
+		end
+		local existingDef = if existingPiece ~= nil then Catalog.get(existingPiece.id) else nil
+		if activePolicy ~= nil then
+			if existingPiece ~= nil then
+				local price = EconomyRules.priceOf(existingDef, activePolicy.priceOverrides)
+				local refund = EconomyRules.refundOf(price, activePolicy.refundRatio)
+				if refund == nil then
+					return { ok = false, err = "economy_unavailable" }
+				end
+				local wallet = snapshot.wallet
+				if
+					refund > 0
+					and (
+						type(wallet) ~= "table"
+						or type(wallet.cash) ~= "number"
+						or wallet.cash > activePolicy.maxCash
+						or refund > activePolicy.maxCash - wallet.cash
+					)
+				then
+					return { ok = false, err = "cash_limit_exceeded" }
+				end
+			end
+		elseif options.economyEnabled or (existingDef ~= nil and existingDef.cost ~= nil) then
+			return { ok = false, err = "economy_unavailable" }
+		end
+		local removeDelta: number? = nil
 		-- The model is detached but kept alive and mapped, so `undo` can re-attach the
 		-- same instance instead of rebuilding it (and so `redo` has something to
 		-- detach). Without `detach` there is nothing reversible to keep.
@@ -565,6 +704,28 @@ function BuildingTransactions.create(options: Options): any
 							r = piece.r,
 							tier = piece.tier,
 						}
+						if activePolicy ~= nil then
+							local def = Catalog.get(piece.id)
+							local price = EconomyRules.priceOf(def, activePolicy.priceOverrides)
+							local refund = EconomyRules.refundOf(price, activePolicy.refundRatio)
+							if refund == nil then
+								domainErr = "economy_unavailable"
+								error(domainErr)
+							end
+							if refund > 0 then
+								local credited, creditErr = EconomyService.credit(
+									draft,
+									refund,
+									"remove:" .. piece.id,
+									activePolicy.maxCash
+								)
+								if not credited then
+									domainErr = creditErr
+									error(domainErr)
+								end
+								removeDelta = refund
+							end
+						end
 						table.remove(draft.cityLayout.pieces, index)
 						return
 					end
@@ -608,13 +769,20 @@ function BuildingTransactions.create(options: Options): any
 				x = removed.x,
 				z = removed.z,
 				r = removed.r,
+				cashDelta = removeDelta,
 			})
+			requestDeferredSave(player, removeDelta)
 			if not releaseDiscardedModels(session, evicted.discarded) then
 				markQuarantined(session.plotId)
 				return { ok = false, err = "restore_cleanup_failed" }
 			end
 		end
-		return { ok = true, history = BuildHistory.describe(session.history) }
+		return {
+			ok = true,
+			cashDelta = removeDelta,
+			wallet = walletFromResult(result),
+			history = BuildHistory.describe(session.history),
+		}
 	end
 
 	-- Shared guard for every mutating entry point. Returns the live session or an
@@ -675,7 +843,12 @@ function BuildingTransactions.create(options: Options): any
 			return { ok = false, err = why }
 		end
 		local definition = Catalog.get(record.id)
-		if options.economyEnabled or definition == nil or definition.cost ~= nil then
+		-- Relocation never charges cash, but still refuses unconfigured/priced catalogs
+		-- when no approved economy policy is active.
+		if
+			definition == nil
+			or (activePolicy == nil and (options.economyEnabled or definition.cost ~= nil))
+		then
 			return { ok = false, err = "economy_unavailable" }
 		end
 		local model = session.models[uid]
@@ -746,14 +919,45 @@ function BuildingTransactions.create(options: Options): any
 			markQuarantined(session.plotId)
 			return { ok = false, err = "restore_cleanup_failed" }
 		end
-		return { ok = true, value = record, history = BuildHistory.describe(session.history) }
+		return {
+			ok = true,
+			value = record,
+			wallet = walletFromResult(result),
+			history = BuildHistory.describe(session.history),
+		}
 	end
 
 	local function applyHistoryOperation(
 		player: Player,
 		session: Session,
 		operation: BuildHistory.Operation
-	): (boolean, string?)
+	): (boolean, string?, any)
+		-- D2 Option A: history operations apply their recorded cashDelta verbatim.
+		-- Fail closed before staging if a cash-bearing entry has no active policy.
+		local delta = operation.cashDelta
+		if delta ~= nil and delta ~= 0 then
+			if activePolicy == nil or not EconomyRules.isValidCashDelta(delta) then
+				return false, "economy_unavailable"
+			end
+			local snapshot = data.getSnapshot(player)
+			local wallet = if type(snapshot) == "table" then snapshot.wallet else nil
+			if type(wallet) ~= "table" or type(wallet.cash) ~= "number" then
+				return false, "profile_not_loaded"
+			end
+			if delta < 0 and wallet.cash < -delta then
+				return false, "insufficient_funds"
+			end
+			if
+				delta > 0
+				and (
+					wallet.cash > activePolicy.maxCash
+					or delta > activePolicy.maxCash - wallet.cash
+				)
+			then
+				return false, "cash_limit_exceeded"
+			end
+		end
+
 		-- Staged model work, undone by `rollback` if the profile does not commit.
 		-- `stagedModel` is the model this operation is responsible for cleaning up.
 		local stagedModel: PreparedModel? = nil
@@ -898,6 +1102,18 @@ function BuildingTransactions.create(options: Options): any
 					domainErr = "ownership_changed"
 					error(domainErr)
 				end
+				if delta ~= nil and delta ~= 0 and activePolicy ~= nil then
+					local applied, deltaErr = EconomyService.applyDelta(
+						draft,
+						delta,
+						operation.kind .. ":" .. operation.id,
+						activePolicy.maxCash
+					)
+					if not applied then
+						domainErr = deltaErr
+						error(domainErr)
+					end
+				end
 				if operation.kind == "remove" then
 					for index, piece in draft.cityLayout.pieces do
 						if piece.uid == operation.uid then
@@ -1011,7 +1227,7 @@ function BuildingTransactions.create(options: Options): any
 				end
 			end
 		end
-		return true, nil
+		return true, nil, walletFromResult(result)
 	end
 
 	-- `expectedSequence` is the last sequence the client observed. A stale value is
@@ -1028,12 +1244,14 @@ function BuildingTransactions.create(options: Options): any
 		if operation == nil then
 			return { ok = false, err = "nothing_to_undo" }
 		end
+		local inverseOp = BuildHistory.inverse(operation)
 		busy[player] = true
-		local ok, err = applyHistoryOperation(player, session, BuildHistory.inverse(operation))
+		local ok, err, committedWallet = applyHistoryOperation(player, session, inverseOp)
 		busy[player] = nil
 		if not ok then
 			return { ok = false, err = err }
 		end
+		requestDeferredSave(player, inverseOp.cashDelta)
 		local commit = BuildHistory.commitUndo(session.history)
 		if not releaseDiscardedModels(session, commit.discarded) then
 			markQuarantined(session.plotId)
@@ -1042,6 +1260,8 @@ function BuildingTransactions.create(options: Options): any
 		return {
 			ok = true,
 			value = { kind = operation.kind, uid = operation.uid },
+			cashDelta = inverseOp.cashDelta,
+			wallet = committedWallet,
 			history = BuildHistory.describe(session.history),
 		}
 	end
@@ -1060,11 +1280,12 @@ function BuildingTransactions.create(options: Options): any
 		end
 		busy[player] = true
 		-- Re-doing an operation means applying it again, not its inverse.
-		local ok, err = applyHistoryOperation(player, session, operation)
+		local ok, err, committedWallet = applyHistoryOperation(player, session, operation)
 		busy[player] = nil
 		if not ok then
 			return { ok = false, err = err }
 		end
+		requestDeferredSave(player, operation.cashDelta)
 		local commit = BuildHistory.commitRedo(session.history)
 		if not releaseDiscardedModels(session, commit.discarded) then
 			markQuarantined(session.plotId)
@@ -1073,6 +1294,8 @@ function BuildingTransactions.create(options: Options): any
 		return {
 			ok = true,
 			value = { kind = operation.kind, uid = operation.uid },
+			cashDelta = operation.cashDelta,
+			wallet = committedWallet,
 			history = BuildHistory.describe(session.history),
 		}
 	end
