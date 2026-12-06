@@ -7,7 +7,7 @@
 
 ## Current Status: Milestone 1 + Phase 3A + Phase 3B Complete (Economy Implemented Gated OFF)
 
-**Protocol:** `0.4.0-phase2.1` (D10 `0.5.0-phase3` deferred to activation) · **Schema:** v2 (additive 3A/3B fields, self-healing reconcile) · **Mode:** `--!strict` Luau (42 authored modules) · **Headless specs:** 147/147 passing (23 spec files)  
+**Protocol:** `0.4.0-phase2.1` (D10 `0.5.0-phase3` deferred to activation) · **Schema:** v2 (additive 3A/3B fields, self-healing reconcile) · **Mode:** `--!strict` Luau (42 authored modules) · **Headless specs:** 152/152 passing (23 spec files)  
 **Approved & implemented:** D1 + D2 Option A (Phase 3A) and D3–D10 + Q1–Q3 provisionally approved 2026-12-05 after Friday review (Phase 3B), with all five Friday corrections landed and regression-tested.  
 **Still disabled in production:** `EconomyBalance.PRODUCTION_ACTIVATED = false`, `economyEnabled = false`, catalog `cost = nil`. Live costs, passive income, starter grants, HUD economy pill, Robux monetisation and vehicles stay OFF until **real Roblox Studio playtests + live DataStore acceptance** and explicit owner authorization. **Nothing merged to `main`, PR #5 stays Draft, nothing published.**
 
@@ -29,7 +29,7 @@
   - Production passes no economy policy: missing/invalid policy or unpriced blueprint fails closed with `economy_unavailable`.
 - **Phase 3B — Economy, accrual & progression (D3–D10 + Q1–Q3, gated OFF):**
   - `EconomyBalance`: central validated tuning constants + activation switch (`PRODUCTION_ACTIVATED = false`); `EconomyRules` per-building × category rates clamped at `$1,500/min` with full piece validation, and overflow-checked integer-twelfths `accrueTicks`.
-  - `IncomeScheduler` (single 5 s Heartbeat loop, priority 60 so teardown precedes `DataService`): missed-tick catch-up (Q3), `0..11` `fractionalCarry`, full-vault pause/resume without wrap, empty-plot skip, Q1 `requestSave` ≤ once/60 s strictly post-commit (~$1,550 nominal crash exposure at cap + latency/failures — no strict durability claim).
+  - `IncomeScheduler` (single 5 s Heartbeat loop, priority 60 so teardown precedes `DataService`): missed-tick catch-up (Q3), commit-gated tick consumption with 1 s retry cooldown + per-player fault isolation (P1), whole-tick boundary-rate placement/removal semantics (P2), `0..11` `fractionalCarry` retained across `$0/min` idle, full-vault pause/resume without wrap, empty-plot skip, Q1 `requestSave` ≤ once/60 s strictly post-commit (~$1,550 nominal crash exposure at cap + latency/failures — no strict durability claim).
   - `ProgressionRules` + `ProgressionService`: +1 XP per $10 earned (`economy.xpDollarCarry` `0..9`), `xpRequired(L) = 100*L`, grant-once milestones, multi-level-crossing unlocks (`urban_workshop` at Level 3 + 100 XP), zero XP on build/remove/move/undo/redo/refunds/top-up.
   - Q2 one-time starter top-up to `max(cash, $1,000)` (`starter_grant` marker); legacy v2 carry self-heal in `ProfileSchema.reconcile`; `EconomyService.debit`/`applyDelta` enforce `maxCash` even on already over-cap balances and `$0` deltas.
   - Client `BuildingHud` economy pill + cost/income labels + refund-aware friendly errors, driven purely by server snapshots/results (still 14 C2S endpoints, zero new remotes).
@@ -97,6 +97,6 @@ modern-city-tycoon/
 │       ├── Net/{Contract,RateLimiter,Validators}.luau
 │       ├── Security/PhysicsValidationRules.luau
 │       └── Vendor/Paddock/{Grid,Layout}.luau # Vendored Paddock grid foundation (MIT)
-├── tests/                            # Headless Lune/Luau specs (147 specs across 23 spec files)
+├── tests/                            # Headless Lune/Luau specs (152 specs across 23 spec files)
 └── tools/verify_foundation.py        # Policy gate for strict Luau, licenses & dependency lock
 ```

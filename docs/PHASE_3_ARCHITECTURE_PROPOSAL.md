@@ -1,7 +1,7 @@
 # AXYTHEON — MODERN CITY TYCOON
 ## Phase 3 Architecture Proposal & Decision Record
 
-**Status:** **D1–D10 + Q1–Q3 APPROVED (D3–D10 provisionally, 2026-12-05)** after Friday engineering review. Phase 3A (`docs/PHASE_3A_COMPLETION_REPORT.md`) and Phase 3B (`docs/PHASE_3B_COMPLETION_REPORT.md`, `a37a6b8`, 147/147 specs & CI green) are implemented with all Friday corrections. **Production economy remains disabled** (`EconomyBalance.PRODUCTION_ACTIVATED = false`, `economyEnabled = false`, catalog `cost = nil`, protocol `0.4.0-phase2.1`) pending real Studio + live DataStore acceptance and explicit owner activation/merge authorization.
+**Status:** **D1–D10 + Q1–Q3 APPROVED (D3–D10 provisionally, 2026-12-05)** after Friday engineering review. Phase 3A (`docs/PHASE_3A_COMPLETION_REPORT.md`) and Phase 3B (`docs/PHASE_3B_COMPLETION_REPORT.md`, `943c815`, 152/152 specs & push/PR CI green, including Friday final-review P1/P2 fixes) are implemented with all Friday corrections. **Production economy remains disabled** (`EconomyBalance.PRODUCTION_ACTIVATED = false`, `economyEnabled = false`, catalog `cost = nil`, protocol `0.4.0-phase2.1`) pending real Studio + live DataStore acceptance and explicit owner activation/merge authorization.
 **Baseline:** `arena/30408ded-modern-city-tycoon` @ `609dc83db99a65e551405eb4dcaf67c5b70737f8`
 **Supersedes:** §4 and §11 of `docs/PHASE_3_PLANNING_REPORT.md` (module table and decision list), which were too thin to approve against
 **Verification:** direct static inspection of the baseline. No Studio, mobile, multi-client, or live-DataStore testing was performed and none is claimed.

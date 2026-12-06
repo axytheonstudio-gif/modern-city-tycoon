@@ -1,6 +1,6 @@
 # Phase 3A Completion Report — Transaction-Safety Scaffolding (D1 + D2)
 
-> **Superseded status note (2026-12-05):** Friday review is complete and D3–D10 / Q1–Q3 were provisionally approved. Phase 3B has since been implemented **gated OFF** (`EconomyBalance.PRODUCTION_ACTIVATED = false`) — see **`docs/PHASE_3B_COMPLETION_REPORT.md`** (`a37a6b8`, 147/147 specs, CI run `47600818197` green). The sections below describe the 3A snapshot at `44487a6` (125 specs).
+> **Superseded status note (2026-12-05):** Friday review is complete and D3–D10 / Q1–Q3 were provisionally approved. Phase 3B has since been implemented **gated OFF** (`EconomyBalance.PRODUCTION_ACTIVATED = false`) — see **`docs/PHASE_3B_COMPLETION_REPORT.md`** (`943c815`, 152/152 specs, push CI `47605633439` / PR CI `47605638693` green). The sections below describe the 3A snapshot at `44487a6` (125 specs).
 
 **Date:** 2026-12-05  
 **Branch:** `arena/fb80efd7-modern-city-tycoon` @ `44487a6`  

@@ -118,7 +118,12 @@ if payout > 0 then EconomyService.creditEarned(draft, payout, "income:tick", MAX
 - Exact over any time window: every 12 ticks at constant rate pays precisely `cityIncomePerMinute` dollars.
 - One `DataService.mutate` per earning player per due batch (skipped entirely for empty plots or full vaults).
 - **Q1 save cadence:** `DataService.requestSave` is coalesced to **at most once per 60 s** per earning player (2 s debounce), strictly **after** commit — never inside `mutate`. Player build actions request saves immediately (same 2 s debounce).
-- When a payout would exceed `MAX_CASH`, accrual **pauses cleanly**, holds `fractionalCarry`, and resumes after the player spends down (no wrap, no negative cash).
+- When a payout would exceed `MAX_CASH`, accrual **pauses cleanly**, holds `fractionalCarry`, consumes the full-vault ticks (no banking at cap), and resumes after the player spends down (no wrap, no negative cash).
+- **P1 — Commit-gated tick consumption & retry:** elapsed ticks are subtracted from the scheduler's accumulator **only after `DataService.mutate` commits (`ok = true`)**. Rejected or thrown mutations keep every pending tick for retry with **zero income loss**, throttled by a **1 s retry cooldown** so persistent failures never hot-loop Heartbeat; per-player `pcall` isolation ensures one failure never halts the shared loop or other players.
+- **P2 — Whole-tick boundary-rate semantics (placement / removal mid-interval):** each 5 s tick settles at the **committed `cityIncomePerMinute` inside the draft at settlement time** (no sub-tick pro-rating, preserving exact integer twelfths). Mid-interval `place` / `remove` / `move` never reset the sub-tick clock and never write `fractionalCarry`:
+  - Placing before a boundary earns that whole tick at the new committed rate (no retroactive banking of earlier empty-plot time).
+  - Removing before a boundary settles that tick at the reduced rate; at `$0/min`, ticks are consumed without `mutate` while prior `fractionalCarry` (`0..11`) is retained and paid out once positive income resumes.
+  - Layout changes between a failed mutation and its retry settle all pending ticks at the committed retry-time rate.
 
 ---
 
